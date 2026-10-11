@@ -216,6 +216,35 @@ def validate_car(context, car_dir: Optional[str] = None) -> Tuple[List[str], Lis
                         f"Model {side} track {model_t:.3f}m vs suspensions.ini TRACK={ini_t:.3f}m "
                         f"(wheels will sit inboard/outboard of arches).")
 
+    # --- 5b. body centering: the biggest mesh (body shell) must share the
+    #     wheels' lateral center, otherwise wheels sit offset in the arches.
+    big = None
+    big_n = 0
+    for o in context.scene.objects:
+        if o.type == 'MESH' and not o.name.startswith("__"):
+            p = o.parent
+            under_wheel = False
+            while p:
+                if p.name.startswith("WHEEL_") or p.name.startswith("SUSP_"):
+                    under_wheel = True
+                    break
+                p = p.parent
+            if not under_wheel and len(o.data.vertices) > big_n:
+                big, big_n = o, len(o.data.vertices)
+    if big:
+        from mathutils import Vector as _V
+        ws = [big.matrix_world @ _V(v) for v in big.bound_box]
+        body_cx = sum(w.x for w in ws) / 8.0
+        wlf = context.scene.objects.get("WHEEL_LF")
+        wrf = context.scene.objects.get("WHEEL_RF")
+        if wlf and wrf:
+            wheel_cx = (wlf.matrix_world.translation.x + wrf.matrix_world.translation.x) / 2.0
+            if abs(body_cx - wheel_cx) > 0.02:
+                issues.append(
+                    f"Body shell '{big.name}' center x={body_cx:.3f} is "
+                    f"{abs(body_cx - wheel_cx) * 100:.0f}cm off the wheel center "
+                    f"x={wheel_cx:.3f} (car is not centered, wheels sit sideways in arches).")
+
     # --- 6. ui sanity
     ui_car = os.path.join(car_dir, "ui", "ui_car.json")
     if not os.path.isfile(ui_car):
