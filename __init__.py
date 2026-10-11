@@ -18,7 +18,7 @@ import bpy
 
 if "materials" in globals() or "materials" in locals():
     import importlib
-    for _name in ("materials", "tools", "exporter", "importer", "track_ai", "track_csv", "track_ini", "fbx_ini", "ui"):
+    for _name in ("materials", "tools", "exporter", "importer", "track_ai", "track_csv", "track_ini", "fbx_ini", "validation", "ui"):
         if _name in globals() and globals()[_name] is not None:
             try:
                 importlib.reload(globals()[_name])
@@ -35,6 +35,7 @@ try:
     from . import track_ini
     from . import fbx_ini
     from . import ui
+    from . import validation
 except (ImportError, ValueError):
     import materials
     import tools
@@ -45,6 +46,7 @@ except (ImportError, ValueError):
     import track_ini
     import fbx_ini
     import ui
+    import validation
 
 
 def register():
@@ -56,11 +58,13 @@ def register():
     track_csv.register()
     track_ini.register()
     fbx_ini.register()
+    validation.register()
     ui.register()
 
 
 def unregister():
     ui.unregister()
+    validation.unregister()
     fbx_ini.unregister()
     track_ini.unregister()
     track_csv.unregister()

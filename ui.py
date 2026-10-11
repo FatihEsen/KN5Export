@@ -148,6 +148,7 @@ class KN5_PT_Step1Setup(bpy.types.Panel):
         # 1C. Live checklist (compact)
         bc = layout.box()
         bc.label(text="📋 Checklist", icon='CHECKBOX_HLT')
+        bc.operator("kn5.validate_car_for_ac", text="Validate Car Folder for AC", icon='CHECKMARK')
         _draw_checklist_row(bc, context, "COCKPIT_HR",
                             any("COCKPIT_HR" in o.name for o in scene_objs), "COCKPIT_HR")
         _draw_checklist_row(bc, context, "STEER_HR",
@@ -274,6 +275,7 @@ class KN5_PT_Step3Export(bpy.types.Panel):
         col.operator("kn5.align_wheels_physics", text="Check Wheels vs INI", icon='SNAP_VERTEX')
         col.operator("kn5.generate_power_graph", text="Generate Power Graph", icon='IPO_BEZIER')
         col.operator("kn5.export_driver_knh", text="Export driver_base_pos.knh", icon='EXPORT')
+        col.operator("kn5.validate_car_for_ac", text="Validate Car Folder for AC", icon='CHECKMARK')
 
         bc = layout.box()
         bc.label(text="🎥 Cameras", icon='CAMERA_DATA')

@@ -66,6 +66,14 @@ except (ImportError, ValueError):
     from materials import audit_texture_bindings, find_texture_image, clean_texture_name
     from tools import sync_textures_to_car_skins
 
+try:
+    from .validation import validate_car as _validate_car_for_export
+except (ImportError, ValueError):
+    try:
+        from validation import validate_car as _validate_car_for_export
+    except (ImportError, ValueError):
+        _validate_car_for_export = None
+
 
 def convert_vector3(v: mathutils.Vector) -> Tuple[float, float, float]:
     """Converts Blender vector (X right, Y forward, Z up) to AC DirectX (X right, Y up, Z forward)."""
@@ -174,7 +182,18 @@ class KN5Exporter:
             self._prepare_wheel_hierarchy(target_objects)
 
         # 5. Build scene graph hierarchy
-        car_name = os.path.splitext(os.path.basename(self.filepath))[0]
+        out_base = os.path.splitext(os.path.basename(self.filepath))[0]
+        blend_path = bpy.data.filepath
+        blend_base = os.path.splitext(os.path.basename(blend_path))[0] if blend_path else ""
+        # AC/CM require the KN5 root node to match the CAR name (i.e. the .blend
+        # name), NOT a temp output filename: a mismatched root makes the car
+        # "damaged" ("LODs list is missing") in-game. Prefer the .blend name.
+        car_name = blend_base or out_base
+        if out_base != car_name:
+            self.warnings.append(
+                f"Output filename '{out_base}.kn5' differs from car name '{car_name}' "
+                f"(from .blend). Root node set to '{car_name}'. Rename the exported "
+                f"file to '{car_name}.kn5' after export.")
         root_node = KN5Node(name=car_name, node_type=NODE_TYPE_DUMMY)
         root_node.transform = identity_matrix16()
 
@@ -211,6 +230,19 @@ class KN5Exporter:
                 root_node.add_child(child_node)
 
         model.root_node = root_node
+
+        # 6. Car-folder cross validation (non-blocking): dangling INI refs,
+        #    missing data/lods.ini, wheel asymmetry, tyre-size drift, ...
+        if _validate_car_for_export is not None:
+            try:
+                car_issues, car_warnings = _validate_car_for_export(self.context)
+                for s in car_issues:
+                    self.warnings.append("AC-CHECK ISSUE: " + s)
+                for s in car_warnings:
+                    self.warnings.append("AC-CHECK: " + s)
+            except Exception as exc:
+                self.warnings.append(f"AC-CHECK could not run: {exc}")
+
         return model
 
     def _prepare_wheel_hierarchy(self, target_objects: List[bpy.types.Object]):
@@ -737,12 +769,14 @@ class KN5Exporter:
             depsgraph = self.context.evaluated_depsgraph_get()
             eval_obj = obj.evaluated_get(depsgraph)
             mesh = eval_obj.to_mesh()
+            mesh_owner = eval_obj
         else:
             mesh = obj.to_mesh()
+            mesh_owner = obj
 
         if not mesh or not mesh.polygons:
             if mesh:
-                obj.to_mesh_clear()
+                mesh_owner.to_mesh_clear()
             return []
 
         # Triangulate via bmesh
@@ -869,7 +903,7 @@ class KN5Exporter:
 
                 submeshes.append(current_sm)
 
-        obj.to_mesh_clear()
+        mesh_owner.to_mesh_clear()
         return submeshes
 
 
