@@ -23,13 +23,30 @@ except (ImportError, ValueError):
 # ---------------------------------------------------------------------------
 
 def find_car_dir(context) -> Optional[str]:
-    """Best-effort car folder: dir of the .blend if it contains data/, else None."""
+    """Best-effort car folder: dir of the .blend or upward hierarchy if it contains data/."""
     blend = bpy.data.filepath
-    if not blend:
-        return None
-    folder = os.path.dirname(os.path.abspath(blend))
-    if os.path.isdir(os.path.join(folder, "data")):
-        return folder
+    if blend:
+        folder = os.path.dirname(os.path.abspath(blend))
+        curr = folder
+        for _ in range(4):
+            if os.path.isdir(os.path.join(curr, "data")):
+                return curr
+            parent = os.path.dirname(curr)
+            if parent == curr:
+                break
+            curr = parent
+
+    fallbacks = [
+        r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\2010_symbol",
+        r"C:\Users\Fatih\Desktop\2010_symbol",
+        r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\my_custom_car",
+        r"C:\Users\Fatih\Desktop\thalia",
+        r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\thalia",
+    ]
+    for fb in fallbacks:
+        if os.path.isdir(os.path.join(fb, "data")):
+            return fb
+
     return None
 
 
@@ -128,6 +145,9 @@ def validate_car(context, car_dir: Optional[str] = None) -> Tuple[List[str], Lis
         for fn in sorted(os.listdir(data_dir)):
             if not fn.endswith(".ini"):
                 continue
+            fn_low = fn.lower()
+            if any(k in fn_low for k in [" - copy", " - c-pia", " - c?pia", " - kopya", "backup", ".bak"]):
+                continue
             base = car_dir if fn == "lods.ini" else data_dir
             for ref in _file_refs_in_ini(os.path.join(data_dir, fn)):
                 if not os.path.isfile(os.path.join(base, ref)):
@@ -139,12 +159,30 @@ def validate_car(context, car_dir: Optional[str] = None) -> Tuple[List[str], Lis
         if not os.path.isfile(p):
             return
         pool = objs if mesh_only else both
+        pool_lower = {k.lower(): k for k in pool}
+        pool_norm = {k.lower().replace("_", ""): k for k in pool}
+
         for n in _names_in_ini(p):
             if n.lower().endswith(".ksanim"):
                 continue  # animation file reference, not a mesh/material
-            if n not in pool and not n.startswith("DRIVER"):
-                (issues if level == "issue" else warnings).append(
-                    f"{ini_rel}: '{n}' not found in .blend ({'mesh' if mesh_only else 'mesh/material'}).")
+
+            # Driver 3D model (e.g. driver_no_HANS) and driver bone tags (DRIVER:...)
+            # are external assets loaded from content/driver/, not from the car's .blend file
+            if n.upper().startswith("DRIVER") or ":" in n:
+                continue
+
+            # Exact match
+            if n in pool:
+                continue
+
+            # Case-insensitive or normalized match (e.g. FRONT_BUMPER vs Front_Bumper, MOTORHOOD vs Motor_Hood)
+            n_low = n.lower()
+            n_norm = n_low.replace("_", "")
+            if n_low in pool_lower or n_norm in pool_norm:
+                continue
+
+            (issues if level == "issue" else warnings).append(
+                f"{ini_rel}: '{n}' not found in .blend ({'mesh' if mesh_only else 'mesh/material'}).")
 
     check_names("data/lights.ini", True, "issue")        # flare dummies must be meshes
     check_names("data/brakes.ini", True, "issue")        # brake disc meshes
@@ -179,11 +217,23 @@ def validate_car(context, car_dir: Optional[str] = None) -> Tuple[List[str], Lis
     # tyre mesh radius vs tyres.ini RADIUS
     radii = []
     for c in corners:
-        for cand in (f"WHEEL_MESH_{c}", f"TYRE_{c}", f"TIRE_{c}", f"RIM_{c}"):
+        candidates = [
+            f"WHEEL_MESH_{c}", f"TYRE_{c}", f"TIRE_{c}",
+            f"WHEEL_{c}_001", f"WHEEL_{c}.001", f"WHEEL_{c}_MESH",
+            f"RIM_{c}"
+        ]
+        corner_radii = []
+        for cand in candidates:
             o = context.scene.objects.get(cand)
             if o and o.type == 'MESH':
-                radii.append(max(o.dimensions.y, o.dimensions.z) / 2.0)
-                break
+                corner_radii.append(max(o.dimensions.y, o.dimensions.z) / 2.0)
+        w_dummy = context.scene.objects.get(f"WHEEL_{c}")
+        if w_dummy:
+            for child in w_dummy.children:
+                if child.type == 'MESH':
+                    corner_radii.append(max(child.dimensions.y, child.dimensions.z) / 2.0)
+        if corner_radii:
+            radii.append(max(corner_radii))
     mesh_r = max(radii) if radii else None
     tyres_ini = _read_ini(os.path.join(data_dir, "tyres.ini"))
     if mesh_r and tyres_ini:
@@ -198,6 +248,18 @@ def validate_car(context, car_dir: Optional[str] = None) -> Tuple[List[str], Lis
                         f"Tyre mesh radius {mesh_r:.3f}m vs tyres.ini [{sec}] RADIUS={ini_r:.3f}m "
                         f"(wheels will sink/float).")
                     break
+
+    if tyres_ini:
+        req_compound_keys = {"RATE", "DAMP", "WIDTH", "RADIUS"}
+        for sec in tyres_ini.sections():
+            sec_up = sec.upper()
+            if (sec_up.startswith("FRONT") or sec_up.startswith("REAR")) and not sec_up.startswith("THERMAL"):
+                sec_opts = {opt.upper() for opt in tyres_ini.options(sec)}
+                missing = req_compound_keys - sec_opts
+                if missing:
+                    issues.append(
+                        f"data/tyres.ini [{sec}] is missing essential physics keys: {', '.join(sorted(missing))} "
+                        f"(causes Assetto Corsa to CRASH on 'initPhysics').")
 
     # model track vs suspensions.ini TRACK
     susp = _read_ini(os.path.join(data_dir, "suspensions.ini"))

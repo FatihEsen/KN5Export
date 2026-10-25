@@ -113,11 +113,77 @@ class KN5_OT_CreateTrackDummy(bpy.types.Operator):
         empty.location = context.scene.cursor.location
 
         # Select the new object
-        bpy.ops.object.select_all(action='DESELECT')
+        for o in context.selected_objects:
+            o.select_set(False)
         empty.select_set(True)
         context.view_layer.objects.active = empty
 
         self.report({'INFO'}, f"Created track dummy '{target_name}' at cursor.")
+        return {'FINISHED'}
+
+
+class KN5_OT_SyncObjectMeshNames(bpy.types.Operator):
+    """Synchronizes mesh data-block names with object names (e.g. obj.data.name = obj.name)."""
+    bl_idname = "kn5.sync_object_mesh_names"
+    bl_label = "Sync Object & Mesh Names"
+    bl_description = "Sets each mesh data name to match its object name (prevents CSP, LOD, and export naming mismatches)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    scope: EnumProperty(
+        name="Scope",
+        items=[
+            ('ALL', "All Meshes", "Sync mesh data names for all mesh objects in scene"),
+            ('SELECTED', "Selected Only", "Sync mesh data names only for selected objects"),
+        ],
+        default='ALL',
+    )
+
+    align_damage: BoolProperty(
+        name="Align Damage Meshes",
+        default=True,
+        description="Auto-align Front/Rear Bumper and Hood mesh names with data/damage.ini (e.g. Front_Bumper -> FRONT_BUMPER)"
+    )
+
+    def execute(self, context):
+        objs = context.selected_objects if self.scope == 'SELECTED' else context.scene.objects
+        synced = 0
+        aligned = 0
+
+        # Optional alignment with data/damage.ini
+        if self.align_damage:
+            car_dir = find_car_directory(context)
+            if car_dir:
+                dmg_ini = os.path.join(car_dir, "data", "damage.ini")
+                if os.path.isfile(dmg_ini):
+                    try:
+                        with open(dmg_ini, 'r', encoding='utf-8', errors='ignore') as fh:
+                            for line in fh:
+                                line = line.split(';', 1)[0].split('#', 1)[0]
+                                m = re.match(r'\s*NAME\s*=\s*(.+?)\s*$', line)
+                                if m:
+                                    for dmg_n in m.group(1).split(','):
+                                        dmg_n = dmg_n.strip()
+                                        if not dmg_n:
+                                            continue
+                                        norm_dmg = dmg_n.lower().replace("_", "")
+                                        for obj in objs:
+                                            if obj.type == 'MESH':
+                                                if obj.name != dmg_n and obj.name.lower().replace("_", "") == norm_dmg:
+                                                    obj.name = dmg_n
+                                                    aligned += 1
+                    except Exception as e:
+                        print(f"[KN5 Studio] Damage align note: {e}")
+
+        for obj in objs:
+            if obj.type == 'MESH' and obj.data:
+                if obj.data.name != obj.name:
+                    obj.data.name = obj.name
+                    synced += 1
+
+        msg = f"Synced {synced} mesh data name(s) to match object name(s)."
+        if aligned > 0:
+            msg += f" Aligned {aligned} mesh(es) with damage.ini."
+        self.report({'INFO'}, msg)
         return {'FINISHED'}
 
 
@@ -202,6 +268,225 @@ class KN5_OT_SetupCarHierarchy(bpy.types.Operator):
         col.objects.link(driver_eyes)
 
         self.report({'INFO'}, f"Created complete vehicle dummy hierarchy under '{self.car_name}'.")
+        return {'FINISHED'}
+
+
+class KN5_OT_CreateAutoCollider(bpy.types.Operator):
+    """Automatically generates an optimized, low-poly physics collision mesh (COLLIDER) fitted to the vehicle."""
+    bl_idname = "kn5.create_auto_collider"
+    bl_label = "Auto-Generate Collider"
+    bl_description = "Calculates car dimensions and generates a clean Assetto Corsa physics collision box (COLLIDER)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    preset: EnumProperty(
+        name="Type",
+        items=[
+            ('AERO_BOX', "Aerodynamic Hull (Recommended)", "Optimized Kunos-style convex box with sloped nose, tail, and tapered roof"),
+            ('BOUNDING_HULL', "Exact Convex Hull", "Wraps body meshes into a tight low-poly convex hull"),
+        ],
+        default='AERO_BOX'
+    )
+
+    ground_clearance: FloatProperty(
+        name="Ground Clearance (m)",
+        default=0.14,
+        min=0.04,
+        max=0.40,
+        description="Bottom height above ground (prevents car from snagging on curbs and track kerbs)"
+    )
+
+    width_inset: FloatProperty(
+        name="Width Inset (m)",
+        default=0.03,
+        min=0.0,
+        max=0.15,
+        description="Distance to inset sides to prevent wheels rubbing against collider"
+    )
+
+    roof_taper: FloatProperty(
+        name="Roof Taper",
+        default=0.82,
+        min=0.5,
+        max=1.0,
+        description="Narrowing factor for roof/greenhouse area"
+    )
+
+    use_selected: BoolProperty(
+        name="Only Selected Meshes",
+        default=False,
+        description="Calculate collider only from currently selected meshes (leave unchecked to auto-measure entire vehicle)"
+    )
+
+    def execute(self, context):
+        import bmesh
+        excluded_kws = [
+            "WHEEL", "RIM", "TYRE", "TIRE", "CALIPER", "KALIPER", "SUSP", "DRIVER", "COLLIDER", "STEER",
+            "SAT", "ANTENNA", "ANTEN", "AERIAL", "CAM", "CAMERA", "GPS", "ROOF_RACK", "RACK",
+            "BEACON", "LIGHTBAR", "SIREN", "STROBE", "DUMMY", "EMPTY", "LIGHT_", "GLASS_001"
+        ]
+        target_meshes = []
+
+        if self.use_selected:
+            selected_meshes = [o for o in context.selected_objects if o.type == 'MESH' and not any(k in o.name.upper() for k in ["COLLIDER", "WHEEL", "RIM"])]
+            if selected_meshes:
+                target_meshes = selected_meshes
+
+        if not target_meshes:
+            for o in context.scene.objects:
+                if o.type == 'MESH':
+                    up = o.name.upper()
+                    if not any(k in up for k in excluded_kws) and not o.name.startswith("__"):
+                        target_meshes.append(o)
+
+        if not target_meshes:
+            self.report({'ERROR'}, "No car body meshes found to measure for collider generation.")
+            return {'CANCELLED'}
+
+        min_x = float('inf')
+        max_x = float('-inf')
+        min_y = float('inf')
+        max_y = float('-inf')
+        min_z = float('inf')
+        max_z = float('-inf')
+
+        for obj in target_meshes:
+            for corner in obj.bound_box:
+                world_pt = obj.matrix_world @ mathutils.Vector(corner)
+                min_x = min(min_x, world_pt.x)
+                max_x = max(max_x, world_pt.x)
+                min_y = min(min_y, world_pt.y)
+                max_y = max(max_y, world_pt.y)
+                min_z = min(min_z, world_pt.z)
+                max_z = max(max_z, world_pt.z)
+
+        # Cap max_z with body mesh if body mesh exists to avoid roof-mounted antennas/cameras inflating the roof
+        body_objs = [o for o in target_meshes if any(k in o.name.upper() for k in ["BODY", "CHASSIS", "CAR_BASE", "BASE"])]
+        if body_objs:
+            body_max_z = max(max((o.matrix_world @ mathutils.Vector(c)).z for c in o.bound_box) for o in body_objs)
+            max_z = min(max_z, body_max_z)
+
+        # Remove previous COLLIDER if exists
+        old_collider = context.scene.objects.get("COLLIDER")
+        if old_collider:
+            bpy.data.objects.remove(old_collider, do_unlink=True)
+
+        mesh_data = bpy.data.meshes.new("COLLIDER_Mesh")
+        bm = bmesh.new()
+
+        if self.preset == 'AERO_BOX':
+            length = max(max_y - min_y, 1.0)
+            height = max(max_z - min_z, 0.5)
+            hw = max(((max_x - min_x) / 2.0) - self.width_inset, 0.35)
+            cx = (max_x + min_x) / 2.0
+
+            z_bot = min_z + self.ground_clearance
+            z_bumper = min_z + height * 0.36
+            z_hood = min_z + height * 0.56
+            z_belt = min_z + height * 0.62
+            z_trunk = min_z + height * 0.64
+            z_roof = max_z - 0.02
+
+            y_front_tip = min_y + 0.03
+            y_front_hood = min_y + length * 0.16
+            y_cowl = min_y + length * 0.32
+            y_roof_front = min_y + length * 0.44
+            y_roof_rear = max_y - length * 0.28
+            y_trunk_lid = max_y - length * 0.14
+            y_rear_tip = max_y - 0.03
+            hw_roof = hw * self.roof_taper
+
+            verts = [
+                # Bottom floor (sloped at front/rear bumper to avoid snagging kerbs)
+                mathutils.Vector((cx + hw * 0.85, y_front_tip + 0.18, z_bot + 0.05)),
+                mathutils.Vector((cx - hw * 0.85, y_front_tip + 0.18, z_bot + 0.05)),
+                mathutils.Vector((cx + hw * 0.95, (min_y + max_y) * 0.5, z_bot)),
+                mathutils.Vector((cx - hw * 0.95, (min_y + max_y) * 0.5, z_bot)),
+                mathutils.Vector((cx + hw * 0.85, y_rear_tip - 0.18, z_bot + 0.05)),
+                mathutils.Vector((cx - hw * 0.85, y_rear_tip - 0.18, z_bot + 0.05)),
+
+                # Front bumper & Hood
+                mathutils.Vector((cx + hw * 0.68, y_front_tip, z_bumper)),
+                mathutils.Vector((cx - hw * 0.68, y_front_tip, z_bumper)),
+                mathutils.Vector((cx + hw * 0.88, y_front_hood, z_hood)),
+                mathutils.Vector((cx - hw * 0.88, y_front_hood, z_hood)),
+                mathutils.Vector((cx + hw * 0.95, y_cowl, z_belt)),
+                mathutils.Vector((cx - hw * 0.95, y_cowl, z_belt)),
+
+                # Beltline center
+                mathutils.Vector((cx + hw, (min_y + max_y) * 0.5, z_belt)),
+                mathutils.Vector((cx - hw, (min_y + max_y) * 0.5, z_belt)),
+
+                # Trunk & Rear bumper
+                mathutils.Vector((cx + hw * 0.92, y_trunk_lid, z_trunk)),
+                mathutils.Vector((cx - hw * 0.92, y_trunk_lid, z_trunk)),
+                mathutils.Vector((cx + hw * 0.70, y_rear_tip, z_bumper)),
+                mathutils.Vector((cx - hw * 0.70, y_rear_tip, z_bumper)),
+
+                # Roof & Greenhouse (Windshield slopes from y_cowl to y_roof_front; Rear window slopes from y_roof_rear to y_trunk_lid)
+                mathutils.Vector((cx + hw_roof, y_roof_front, z_roof)),
+                mathutils.Vector((cx - hw_roof, y_roof_front, z_roof)),
+                mathutils.Vector((cx + hw_roof, y_roof_rear, z_roof)),
+                mathutils.Vector((cx - hw_roof, y_roof_rear, z_roof)),
+            ]
+
+            for v in verts:
+                bm.verts.new(v)
+
+            bm.verts.ensure_lookup_table()
+            bmesh.ops.convex_hull(bm, input=bm.verts)
+
+        else:
+            sample_pts = []
+            for obj in target_meshes[:8]:
+                step = max(1, len(obj.data.vertices) // 40)
+                for i in range(0, len(obj.data.vertices), step):
+                    v = obj.data.vertices[i]
+                    pt = obj.matrix_world @ v.co
+                    pt.z = min(max(pt.z, min_z + self.ground_clearance), max_z)
+                    sample_pts.append(pt)
+
+            for pt in sample_pts:
+                bm.verts.new(pt)
+            bm.verts.ensure_lookup_table()
+            bmesh.ops.convex_hull(bm, input=bm.verts)
+
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm.to_mesh(mesh_data)
+        bm.free()
+
+        collider_obj = bpy.data.objects.new("COLLIDER", mesh_data)
+        collider_obj.display_type = 'WIRE'
+        collider_obj.show_in_front = True
+        context.collection.objects.link(collider_obj)
+
+        ac_obj = getattr(collider_obj, "assettoCorsa", None)
+        if ac_obj:
+            ac_obj.renderable = False
+            ac_obj.cast_shadows = False
+            ac_obj.transparent = True
+
+        col_mat = bpy.data.materials.get("collider_mat")
+        if not col_mat:
+            col_mat = bpy.data.materials.new("collider_mat")
+            col_mat.diffuse_color = (0.2, 0.8, 1.0, 0.4)
+            if hasattr(col_mat, "blend_method"):
+                col_mat.blend_method = 'BLEND'
+            ac_m = getattr(col_mat, "assettoCorsa", None)
+            if ac_m:
+                ac_m.shader_name = "ksPerPixel"
+                ac_m.blend_mode = "1"
+        collider_obj.data.materials.append(col_mat)
+
+        for o in context.selected_objects:
+            o.select_set(False)
+        collider_obj.select_set(True)
+        context.view_layer.objects.active = collider_obj
+
+        tri_count = len(collider_obj.data.polygons)
+        dims = collider_obj.dimensions
+        msg = f"Created 'COLLIDER' ({tri_count} tris, {dims.x:.2f}m W x {dims.y:.2f}m L x {dims.z:.2f}m H). Wireframe mode enabled."
+        print(f"[KN5 Studio] {msg}")
+        self.report({'INFO'}, msg)
         return {'FINISHED'}
 
 
@@ -533,6 +818,25 @@ def compute_smart_cockpit_anchors(context) -> dict:
     }
 
 
+def get_car_root(context) -> Optional[bpy.types.Object]:
+    """Finds the car root object (CAR_ROOT, blend name, 2010_symbol, etc.)."""
+    blend_base = os.path.splitext(os.path.basename(bpy.data.filepath))[0] if bpy.data.filepath else ""
+    names = ["CAR_ROOT"]
+    if blend_base:
+        names.append(blend_base)
+    names.extend(["2010_symbol", "symbol", "thalia", "clio_symbol", "SCENE_ROOT", "RootNode"])
+    for n in names:
+        obj = context.scene.objects.get(n)
+        if obj:
+            return obj
+    for obj in context.scene.objects:
+        if obj.parent is None and obj.type == 'EMPTY':
+            up = obj.name.upper()
+            if up in ("CAR_ROOT", "ROOT", "ROOTNODE", "SCENE_ROOT") or (blend_base and up == blend_base.upper()):
+                return obj
+    return None
+
+
 class KN5_OT_CreateDriverDummies(bpy.types.Operator):
     """Creates standard Assetto Corsa driver seating and eye position empties."""
     bl_idname = "kn5.create_driver_dummies"
@@ -568,7 +872,7 @@ class KN5_OT_CreateDriverDummies(bpy.types.Operator):
         col = context.collection or context.scene.collection
         anchors = compute_smart_cockpit_anchors(context)
 
-        root = context.scene.objects.get("CAR_ROOT") or context.scene.objects.get("SCENE_ROOT") or context.scene.objects.get("RootNode")
+        root = get_car_root(context)
 
         cockpit_hr = context.scene.objects.get("COCKPIT_HR")
         if not cockpit_hr:
@@ -819,7 +1123,7 @@ class KN5_OT_AutoRigWheels(bpy.types.Operator):
 
         # 5. Create missing dummies, accurately center without transform drift, and parent parts
         parented_count = 0
-        car_root = context.scene.objects.get("CAR_ROOT") or context.scene.objects.get("thalia") or context.scene.objects.get("clio_symbol")
+        car_root = get_car_root(context)
 
         def get_target_wheel_rot(corner: str):
             if self.wheel_rotation == 'Z_NEG90':
@@ -931,10 +1235,17 @@ class KN5_OT_AutoRigWheels(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def update_ini_file_values(filepath, updates):
+def update_ini_file_values(filepath, updates, create_missing_sections=True):
     """Updates key=value pairs within sections in an INI file while preserving formatting."""
     if not os.path.exists(filepath):
-        return False
+        os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
+        with open(filepath, 'w', encoding='utf-8') as f:
+            for sec, kv in updates.items():
+                f.write(f"[{sec}]\n")
+                for k, v in kv.items():
+                    f.write(f"{k}={v}\n")
+                f.write("\n")
+        return True
     try:
         with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
             lines = f.readlines()
@@ -979,12 +1290,13 @@ def update_ini_file_values(filepath, updates):
 
         flush_unwritten_keys(current_section)
 
-        # If any section in updates was entirely missing from file, append it
-        for sec, kv in updates.items():
-            if sec not in processed_sections:
-                new_lines.append(f"\n[{sec}]\n")
-                for k, v in kv.items():
-                    new_lines.append(f"{k}={v}\n")
+        # If any section in updates was entirely missing from file, append it only if requested
+        if create_missing_sections:
+            for sec, kv in updates.items():
+                if sec not in processed_sections:
+                    new_lines.append(f"\n[{sec}]\n")
+                    for k, v in kv.items():
+                        new_lines.append(f"{k}={v}\n")
 
         with open(filepath, 'w', encoding='utf-8') as f:
             f.writelines(new_lines)
@@ -1128,22 +1440,53 @@ class KN5_OT_SyncModelToPhysicsINI(bpy.types.Operator):
             }
         })
 
-        # 3. tyres.ini
-        tyre_updates = {}
-        for sec in ["FRONT", "REAR", "FRONT_1", "REAR_1", "FRONT_2", "REAR_2", "FRONT_3", "REAR_3"]:
-            tyre_updates[sec] = {
-                "RADIUS": f"{tyre_radius:.3f}",
-                "WIDTH": f"{tyre_width:.3f}",
-            }
-        update_ini_file_values(os.path.join(data_dir, "tyres.ini"), tyre_updates)
+        # 3. tyres.ini - Only update compounds that exist in the file! Never create empty stub compounds without RATE/DAMP.
+        tyre_ini_file = os.path.join(data_dir, "tyres.ini")
+        if os.path.exists(tyre_ini_file):
+            # Clean any broken/empty compound sections that lack RATE or DAMP
+            try:
+                import configparser
+                tp = configparser.ConfigParser(inline_comment_prefixes=(';', '#'), strict=False)
+                with open(tyre_ini_file, 'r', encoding='utf-8', errors='ignore') as tf:
+                    tp.read_file(tf)
+                broken_tyre_secs = []
+                for s in tp.sections():
+                    s_up = s.upper()
+                    if (s_up.startswith("FRONT_") or s_up.startswith("REAR_")) and not s_up.startswith("THERMAL"):
+                        opts = {o.upper() for o in tp.options(s)}
+                        if not {"RATE", "DAMP"}.issubset(opts):
+                            broken_tyre_secs.append(s)
+                if broken_tyre_secs:
+                    with open(tyre_ini_file, 'r', encoding='utf-8', errors='ignore') as tf:
+                        tlines = tf.readlines()
+                    cleaned_tlines = []
+                    skip_sec = False
+                    for l in tlines:
+                        sm = re.match(r'^\[([^\]]+)\]', l.strip())
+                        if sm:
+                            skip_sec = sm.group(1).strip() in broken_tyre_secs
+                        if not skip_sec:
+                            cleaned_tlines.append(l)
+                    with open(tyre_ini_file, 'w', encoding='utf-8') as tf:
+                        tf.writelines(cleaned_tlines)
+            except Exception as e:
+                print(f"Auto-clean tyres warning: {e}")
 
-        # 4. colliders.ini
+            tyre_updates = {}
+            for sec in ["FRONT", "REAR", "FRONT_1", "REAR_1", "FRONT_2", "REAR_2", "FRONT_3", "REAR_3"]:
+                tyre_updates[sec] = {
+                    "RADIUS": f"{tyre_radius:.3f}",
+                    "WIDTH": f"{tyre_width:.3f}",
+                }
+            update_ini_file_values(tyre_ini_file, tyre_updates, create_missing_sections=False)
+
+        # 4. colliders.ini (skid plate at the bottom of the chassis, relative to CoG)
         floor_center_z = (front_bumper_z + rear_bumper_z) / 2.0
-        floor_len = total_length * 0.94
+        floor_len = total_length * 0.88
         update_ini_file_values(os.path.join(data_dir, "colliders.ini"), {
             "COLLIDER_0": {
-                "CENTRE": f"0, 0.25, {floor_center_z:.2f}",
-                "SIZE": f"{min(total_width*0.85, 1.65):.2f}, 0.20, {floor_len:.2f}",
+                "CENTRE": f"0, -0.25, {floor_center_z:.2f}",
+                "SIZE": f"{min(total_width*0.85, 1.55):.2f}, 0.08, {floor_len:.2f}",
             }
         })
 
@@ -1425,7 +1768,7 @@ def blender_to_ac_pos(b_vec: mathutils.Vector) -> mathutils.Vector:
 
 def ac_to_blender_camera_matrix(pos: mathutils.Vector, fwd: mathutils.Vector, up: mathutils.Vector) -> mathutils.Matrix:
     """Reconstructs Blender camera 4x4 matrix from AC position, forward and up vectors."""
-    b_pos = ac_to_blender_pos(pos)
+    b_pos = mathutils.Vector((float(pos.x), float(-pos.z), float(pos.y)))
     b_fwd = mathutils.Vector((float(fwd.x), float(-fwd.z), float(fwd.y))).normalized()
     b_up = mathutils.Vector((float(up.x), float(-up.z), float(up.y))).normalized()
     b_right = b_fwd.cross(b_up).normalized()
@@ -1442,11 +1785,26 @@ def ac_to_blender_camera_matrix(pos: mathutils.Vector, fwd: mathutils.Vector, up
     return mat
 
 
+def blender_to_ac_pos(vec: mathutils.Vector) -> mathutils.Vector:
+    """Converts Blender (X, Y, Z) position to Assetto Corsa (X, Z, -Y)."""
+    return mathutils.Vector((float(vec.x), float(vec.z), float(-vec.y)))
+
+
 def blender_to_ac_camera_data(cam_obj: bpy.types.Object):
     """Extracts AC position, forward vector, up vector, and pitch angle (deg) from a Blender camera."""
+    try:
+        bpy.context.view_layer.update()
+    except Exception:
+        pass
     mw = cam_obj.matrix_world
+    if mw.translation.length_squared < 1e-6 and cam_obj.location.length_squared > 1e-4:
+        mw = cam_obj.matrix_basis
     b_pos = mw.translation
-    ac_pos = blender_to_ac_pos(b_pos)
+    ac_pos = mathutils.Vector((
+        float(b_pos.x),
+        float(b_pos.z),
+        float(-b_pos.y)
+    ))
 
     # Blender camera looks down -Z, +Y is up
     b_fwd = mw.to_3x3() @ mathutils.Vector((0, 0, -1))
@@ -1463,6 +1821,14 @@ def blender_to_ac_camera_data(cam_obj: bpy.types.Object):
 def find_car_data_dir(context) -> str:
     """Locates the nearest car data/ directory from blend filepath or active workspace."""
     candidates = []
+    # Dynamic discovery via find_car_directory
+    try:
+        car_dir = find_car_directory(context)
+        if car_dir:
+            candidates.append(os.path.join(car_dir, "data"))
+    except Exception:
+        pass
+
     if bpy.data.filepath:
         b_dir = os.path.dirname(bpy.data.filepath)
         candidates.append(os.path.join(b_dir, "data"))
@@ -1470,6 +1836,8 @@ def find_car_data_dir(context) -> str:
         candidates.append(os.path.join(os.path.dirname(b_dir), "data"))
 
     # Common workspace and game installation paths
+    candidates.append(r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\2010_symbol\data")
+    candidates.append(r"C:\Users\Fatih\Desktop\2010_symbol\data")
     candidates.append(r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\my_custom_car\data")
     candidates.append(r"C:\Users\Fatih\Desktop\thalia\data")
     candidates.append(r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\thalia\data")
@@ -1563,9 +1931,11 @@ class KN5_OT_SetupCarCameras(bpy.types.Operator):
             cam_col = bpy.data.collections.new(col_name)
             context.scene.collection.children.link(cam_col)
 
-        # Look for existing car.ini to auto-read current values
+        # Look for existing car.ini to auto-read current values and GRAPHICS_OFFSET
         data_dir = find_car_data_dir(context)
         car_ini_data = {}
+        offset_y = 0.0
+        offset_z = 0.0
         if data_dir:
             c_path = os.path.join(data_dir, "car.ini")
             if os.path.exists(c_path):
@@ -1574,13 +1944,25 @@ class KN5_OT_SetupCarCameras(bpy.types.Operator):
                 cp.read(c_path)
                 if 'GRAPHICS' in cp:
                     car_ini_data = dict(cp['GRAPHICS'])
+                if 'BASIC' in cp and 'GRAPHICS_OFFSET' in cp['BASIC']:
+                    parts = [float(p.strip()) for p in cp['BASIC']['GRAPHICS_OFFSET'].split(',')]
+                    if len(parts) >= 3:
+                        offset_y, offset_z = parts[1], parts[2]
+
+        dash_pos_ac = [0.375, 1.000, 0.320]
+        if data_dir:
+            d_path = os.path.join(data_dir, "dash_cam.ini")
+            if os.path.exists(d_path):
+                dp = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
+                dp.read(d_path)
+                if 'DASH_CAM' in dp and 'POS' in dp['DASH_CAM']:
+                    dash_pos_ac = [float(x) for x in dp['DASH_CAM']['POS'].split(',')[:3]]
 
         # Camera specs definition
-        # (name, default_ac_pos, default_pitch_deg, fov, display_size)
-        driver_pos_ac = [float(x) for x in car_ini_data.get('DRIVEREYES', '0.375, 1.050, 0.120').split(',')[:3]]
-        bonnet_pos_ac = [float(x) for x in car_ini_data.get('BONNET_CAMERA_POS', '0.0, 0.800, 0.300').split(',')[:3]]
-        bonnet_pitch = float(car_ini_data.get('BONNET_CAMERA_PITCH', '-6.0'))
-        bumper_pos_ac = [float(x) for x in car_ini_data.get('BUMPER_CAMERA_POS', '0.0, 0.300, 2.150').split(',')[:3]]
+        driver_pos_ac = [float(x) for x in car_ini_data.get('DRIVEREYES', '0.375, 1.060, 0.080').split(',')[:3]]
+        bonnet_pos_ac = [float(x) for x in car_ini_data.get('BONNET_CAMERA_POS', '0.0, 0.650, 0.700').split(',')[:3]]
+        bonnet_pitch = float(car_ini_data.get('BONNET_CAMERA_PITCH', '-2.0'))
+        bumper_pos_ac = [float(x) for x in car_ini_data.get('BUMPER_CAMERA_POS', '0.0, 0.250, 1.800').split(',')[:3]]
         bumper_pitch = float(car_ini_data.get('BUMPER_CAMERA_PITCH', '0.0'))
 
         cam_definitions = [
@@ -1588,8 +1970,16 @@ class KN5_OT_SetupCarCameras(bpy.types.Operator):
                 "name": "AC_CAM_DRIVEREYES",
                 "label": "Cockpit / Driver Eyes",
                 "pos_ac": mathutils.Vector((driver_pos_ac[0], driver_pos_ac[1], driver_pos_ac[2])),
-                "pitch": float(car_ini_data.get('ON_BOARD_PITCH_ANGLE', '-1.0')),
+                "pitch": float(car_ini_data.get('ON_BOARD_PITCH_ANGLE', '-2.5')),
                 "fov": 56.0,
+                "clip_start": 0.05,
+            },
+            {
+                "name": "AC_CAM_DASH",
+                "label": "Dashboard Camera",
+                "pos_ac": mathutils.Vector((dash_pos_ac[0], dash_pos_ac[1], dash_pos_ac[2])),
+                "pitch": float(car_ini_data.get('ON_BOARD_PITCH_ANGLE', '-2.5')),
+                "fov": 60.0,
                 "clip_start": 0.05,
             },
             {
@@ -1618,6 +2008,13 @@ class KN5_OT_SetupCarCameras(bpy.types.Operator):
             },
         ]
 
+        def ac_to_blender_pos(ac_p):
+            return mathutils.Vector((
+                float(ac_p.x),
+                float(-ac_p.z),
+                float(ac_p.y)
+            ))
+
         created_count = 0
         for spec in cam_definitions:
             cam_name = spec["name"]
@@ -1636,12 +2033,23 @@ class KN5_OT_SetupCarCameras(bpy.types.Operator):
             cam_data.clip_end = 2000.0
 
             # Compute orientation from position & pitch
-            # AC forward vector with pitch: Y is up, Z is forward
             pitch_rad = math.radians(spec["pitch"])
             fwd_ac = mathutils.Vector((0.0, math.sin(pitch_rad), math.cos(pitch_rad))).normalized()
             up_ac = mathutils.Vector((0.0, 1.0, 0.0))
 
-            mat = ac_to_blender_camera_matrix(spec["pos_ac"], fwd_ac, up_ac)
+            b_pos = ac_to_blender_pos(spec["pos_ac"])
+            b_fwd = mathutils.Vector((float(fwd_ac.x), float(-fwd_ac.z), float(fwd_ac.y))).normalized()
+            b_up = mathutils.Vector((float(up_ac.x), float(-up_ac.z), float(up_ac.y))).normalized()
+            b_right = b_fwd.cross(b_up).normalized()
+            b_up_clean = b_right.cross(b_fwd).normalized()
+
+            rot_3x3 = mathutils.Matrix((
+                (b_right.x, b_up_clean.x, -b_fwd.x),
+                (b_right.y, b_up_clean.y, -b_fwd.y),
+                (b_right.z, b_up_clean.z, -b_fwd.z),
+            ))
+            mat = rot_3x3.to_4x4()
+            mat.translation = b_pos
             cam_obj.matrix_world = mat
 
         # Set driver cockpit as default active camera
@@ -1667,6 +2075,7 @@ class KN5_OT_SwitchActiveCamera(bpy.types.Operator):
         name="Camera View",
         items=[
             ("DRIVEREYES", "Cockpit View", "Driver eye viewpoint inside cockpit"),
+            ("DASH", "Dashboard View", "Dashboard mounted view behind steering wheel"),
             ("BONNET", "Bonnet View", "Mounted on hood looking forward"),
             ("BUMPER", "Bumper View", "Low-mounted on front bumper"),
             ("CHASE", "Chase View", "3rd person trailing view behind car"),
@@ -1835,6 +2244,19 @@ class KN5_OT_ExportCarCameras(bpy.types.Operator, ExportHelper):
         cameras_ini_path = filepath if os.path.basename(filepath).lower() == "cameras.ini" else (os.path.join(data_dir, "cameras.ini") if data_dir else "")
 
         updated_items = 0
+        offset_y = 0.0
+        offset_z = 0.0
+        if car_ini_path and os.path.exists(car_ini_path):
+            try:
+                import configparser
+                cp = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
+                cp.read(car_ini_path)
+                if 'BASIC' in cp and 'GRAPHICS_OFFSET' in cp['BASIC']:
+                    parts = [float(p.strip()) for p in cp['BASIC']['GRAPHICS_OFFSET'].split(',')]
+                    if len(parts) >= 3:
+                        offset_y, offset_z = parts[1], parts[2]
+            except Exception:
+                pass
 
         # 1. Update car.ini [GRAPHICS]
         car_updates = {}
@@ -1918,43 +2340,61 @@ class KN5_OT_SyncCamerasToIni(bpy.types.Operator):
         updated_items = 0
         car_updates = {}
 
-        # 1. Cockpit / Driver Eyes (Prioritize the camera object the user directly moves in viewport)
-        cam_driver = context.scene.objects.get("AC_CAM_DRIVEREYES")
+        # Read GRAPHICS_OFFSET from car.ini to map 3D Blender coordinates into AC vehicle physics space
+        offset_y = 0.0
+        offset_z = 0.0
+        if os.path.exists(car_ini_path):
+            try:
+                import configparser
+                cp = configparser.ConfigParser(inline_comment_prefixes=(';', '#'), strict=False)
+                with open(car_ini_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    cp.read_file(f)
+                offset_str = cp.get('BASIC', 'GRAPHICS_OFFSET', fallback='0,0,0')
+                parts = [float(p.strip()) for p in offset_str.split(',')]
+                if len(parts) >= 3:
+                    offset_y, offset_z = parts[1], parts[2]
+            except Exception:
+                pass
+
+        def to_ac_space(vec):
+            """Converts Blender world translation to AC camera coordinates."""
+            return mathutils.Vector((
+                float(vec.x),
+                float(vec.z),
+                float(-vec.y)
+            ))
+
+        # 1. Cockpit / Driver Eyes
+        cam_driver = context.scene.objects.get("AC_CAM_DRIVEREYES") or context.scene.objects.get("AC_CAM_COCKPIT")
         obj_driver = cam_driver or context.scene.objects.get("CAM_DRIVER_EYES") or context.scene.objects.get("DRIVER_EYES")
         if obj_driver:
-            mw = obj_driver.matrix_world
-            pos_ac = blender_to_ac_pos(mw.translation)
-            pitch_deg = get_ac_pitch_from_obj(obj_driver)
+            pos_ac, fwd_ac, up_ac, pitch_deg = blender_to_ac_camera_data(obj_driver)
             car_updates["DRIVEREYES"] = f"{pos_ac.x:.4f},{pos_ac.y:.4f},{pos_ac.z:.4f}"
             car_updates["ON_BOARD_PITCH_ANGLE"] = f"{pitch_deg:.1f}"
 
             # Synchronize root DRIVER_EYES dummy in model tree
             driver_eyes_dummy = context.scene.objects.get("DRIVER_EYES")
             if driver_eyes_dummy and driver_eyes_dummy != obj_driver:
-                driver_eyes_dummy.matrix_world.translation = mw.translation.copy()
+                driver_eyes_dummy.matrix_world.translation = obj_driver.matrix_world.translation.copy()
 
         # 2. Bonnet / Hood Camera
         obj_bonnet = context.scene.objects.get("AC_CAM_BONNET") or context.scene.objects.get("CAM_BONNET")
         if obj_bonnet:
-            mw = obj_bonnet.matrix_world
-            pos_ac = blender_to_ac_pos(mw.translation)
-            pitch_deg = get_ac_pitch_from_obj(obj_bonnet)
+            pos_ac, fwd_ac, up_ac, pitch_deg = blender_to_ac_camera_data(obj_bonnet)
             car_updates["BONNET_CAMERA_POS"] = f"{pos_ac.x:.6f},{pos_ac.y:.6f},{pos_ac.z:.6f}"
             car_updates["BONNET_CAMERA_PITCH"] = f"{pitch_deg:.1f}"
 
         # 3. Front Bumper Camera
         obj_bumper = context.scene.objects.get("AC_CAM_BUMPER") or context.scene.objects.get("CAM_BUMPER")
         if obj_bumper:
-            mw = obj_bumper.matrix_world
-            pos_ac = blender_to_ac_pos(mw.translation)
-            pitch_deg = get_ac_pitch_from_obj(obj_bumper)
+            pos_ac, fwd_ac, up_ac, pitch_deg = blender_to_ac_camera_data(obj_bumper)
             car_updates["BUMPER_CAMERA_POS"] = f"{pos_ac.x:.6f},{pos_ac.y:.6f},{pos_ac.z:.6f}"
             car_updates["BUMPER_CAMERA_PITCH"] = f"{pitch_deg:.1f}"
 
         # 4. Chase Camera Pitch
         obj_chase = context.scene.objects.get("AC_CAM_CHASE") or context.scene.objects.get("CAM_CHASE")
         if obj_chase:
-            pitch_deg = get_ac_pitch_from_obj(obj_chase)
+            pos_ac, fwd_ac, up_ac, pitch_deg = blender_to_ac_camera_data(obj_chase)
             car_updates["CHASE_CAMERA_PITCH"] = f"{pitch_deg:.1f}"
 
         # 5. Mirror Anchor
@@ -1972,12 +2412,13 @@ class KN5_OT_SyncCamerasToIni(bpy.types.Operator):
         # 6. Update dash_cam.ini
         dash_cam_obj = context.scene.objects.get("AC_CAM_DASH") or context.scene.objects.get("CAM_DASH")
         dash_ini_path = os.path.join(data_dir, "dash_cam.ini")
-        if dash_cam_obj and os.path.exists(dash_ini_path):
-            dash_pos_ac = blender_to_ac_pos(dash_cam_obj.matrix_world.translation)
+        if dash_cam_obj:
+            pos_ac, fwd_ac, up_ac, pitch_deg = blender_to_ac_camera_data(dash_cam_obj)
             with open(dash_ini_path, "w", encoding="utf-8") as f:
                 f.write("[DASH_CAM]\n")
-                f.write(f"POS={dash_pos_ac.x:.6f},{dash_pos_ac.y:.6f},{dash_pos_ac.z:.6f}\n")
-                f.write("EXP=28\n")
+                f.write(f"POS={pos_ac.x:.6f},{pos_ac.y:.6f},{pos_ac.z:.6f}\n")
+                f.write(f"PITCH={pitch_deg:.1f}\n")
+                f.write("EXP=25\n")
             updated_items += 1
 
         # 7. Update cameras.ini if custom cameras or onboard empties exist
@@ -2009,6 +2450,648 @@ class KN5_OT_SyncCamerasToIni(bpy.types.Operator):
         msg = f"Synced {updated_items} camera & dummy parameters into car.ini / cameras.ini!"
         print(msg)
         self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class KN5_OT_SyncBlurredObjectsIni(bpy.types.Operator):
+    """Generates or updates data/blurred_objects.ini with static and blurred rim meshes."""
+    bl_idname = "kn5.sync_blurred_objects_ini"
+    bl_label = "Sync Rim Blur (blurred_objects.ini)"
+    bl_description = "Detects RIM_* and RIM_BLUR_* meshes in the scene and writes/updates data/blurred_objects.ini"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    static_max_speed: IntProperty(
+        name="Static Rim Max Speed (km/h)",
+        description="Speed above which static rims are hidden",
+        default=40,
+        min=5, max=250
+    )
+    blur_min_speed: IntProperty(
+        name="Blur Rim Min Speed (km/h)",
+        description="Speed above which blurred rims become visible (creates hysteresis overlap)",
+        default=30,
+        min=5, max=250
+    )
+
+    def execute(self, context):
+        data_dir = find_car_data_dir(context)
+        if not data_dir:
+            self.report({'ERROR'}, "Could not locate the car 'data/' directory. Please ensure the car folder contains data/.")
+            return {'CANCELLED'}
+
+        ini_path = os.path.join(data_dir, "blurred_objects.ini")
+
+        # Corner definitions: (Corner, Wheel Index)
+        # 0 = Left Front, 1 = Right Front, 2 = Left Rear, 3 = Right Rear
+        corners = [
+            ("LF", 0),
+            ("RF", 1),
+            ("LR", 2),
+            ("RR", 3)
+        ]
+
+        scene_names_upper = {o.name.upper(): o.name for o in context.scene.objects}
+        objects_to_write = []
+
+        for c, w_idx in corners:
+            # 1. Look for static rim mesh
+            static_name = None
+            for cand in [f"RIM_{c}", f"WHEEL_MESH_{c}", f"WHEEL_{c}_MESH", f"WHEEL_{c}"]:
+                if cand.upper() in scene_names_upper:
+                    static_name = scene_names_upper[cand.upper()]
+                    break
+
+            # 2. Look for blurred rim mesh
+            blur_name = None
+            for cand in [f"RIM_BLUR_{c}", f"WHEEL_BLUR_{c}", f"BLUR_{c}", f"RIM_{c}_BLUR"]:
+                if cand.upper() in scene_names_upper:
+                    blur_name = scene_names_upper[cand.upper()]
+                    break
+
+            if static_name:
+                objects_to_write.append({
+                    "WHEEL_INDEX": w_idx,
+                    "NAME": static_name,
+                    "MIN_SPEED": 0,
+                    "MAX_SPEED": self.static_max_speed,
+                })
+
+            if blur_name:
+                objects_to_write.append({
+                    "WHEEL_INDEX": w_idx,
+                    "NAME": blur_name,
+                    "MIN_SPEED": self.blur_min_speed,
+                    "MAX_SPEED": 10000,
+                })
+
+        if not objects_to_write:
+            self.report({'WARNING'}, "No RIM_* or RIM_BLUR_* meshes found in the scene to write to blurred_objects.ini.")
+            return {'CANCELLED'}
+
+        lines = [
+            "; WHEEL INDEXES",
+            "; 0=    LEFT FRONT",
+            "; 1=    RIGHT FRONT",
+            "; 2=    LEFT REAR",
+            "; 3=    RIGHT REAR",
+            ""
+        ]
+
+        for idx, item in enumerate(objects_to_write):
+            lines.append(f"[OBJECT_{idx}]")
+            lines.append(f"WHEEL_INDEX={item['WHEEL_INDEX']}")
+            lines.append(f"NAME={item['NAME']}")
+            lines.append(f"MIN_SPEED={item['MIN_SPEED']}")
+            lines.append(f"MAX_SPEED={item['MAX_SPEED']}")
+            lines.append("")
+
+        try:
+            with open(ini_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+        except Exception as e:
+            self.report({'ERROR'}, f"Failed to write {ini_path}: {e}")
+            return {'CANCELLED'}
+
+        blur_count = sum(1 for o in objects_to_write if "BLUR" in o["NAME"].upper())
+        static_count = len(objects_to_write) - blur_count
+        msg = f"Generated data/blurred_objects.ini: {static_count} static rims, {blur_count} blurred rims."
+        print(f"[KN5 Studio] {msg}")
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class KN5_OT_CreateRimBlurMeshes(bpy.types.Operator):
+    """Automatically duplicates static RIM meshes to create RIM_BLUR meshes parented to WHEEL_* dummies."""
+    bl_idname = "kn5.create_rim_blur_meshes"
+    bl_label = "Auto-Create RIM_BLUR Meshes"
+    bl_description = "Creates missing RIM_BLUR_LF/RF/LR/RR meshes by copying RIM meshes and parenting them to WHEEL_* dummies"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        corners = ["LF", "RF", "LR", "RR"]
+        created = 0
+
+        # Try to find or create a blur material
+        blur_mat = bpy.data.materials.get("RIM_BLUR") or bpy.data.materials.get("BLUR")
+        if not blur_mat:
+            blur_mat = bpy.data.materials.new(name="RIM_BLUR")
+            blur_mat.use_nodes = True
+            if hasattr(blur_mat, "blend_method"):
+                blur_mat.blend_method = 'BLEND'
+            ac_mat = getattr(blur_mat, "assettoCorsa", None)
+            if ac_mat:
+                ac_mat.shader_name = "ksTyres"
+                ac_mat.blend_mode = 1
+
+        for c in corners:
+            blur_obj = context.scene.objects.get(f"RIM_BLUR_{c}")
+            if blur_obj:
+                continue
+
+            rim_obj = context.scene.objects.get(f"RIM_{c}") or context.scene.objects.get(f"WHEEL_MESH_{c}")
+            if not rim_obj or rim_obj.type != 'MESH':
+                continue
+
+            new_mesh = rim_obj.data.copy()
+            new_mesh.name = f"RIM_BLUR_{c}"
+            new_obj = bpy.data.objects.new(f"RIM_BLUR_{c}", new_mesh)
+            new_obj.matrix_world = rim_obj.matrix_world.copy()
+
+            if blur_mat:
+                new_obj.data.materials.clear()
+                new_obj.data.materials.append(blur_mat)
+
+            col = rim_obj.users_collection[0] if rim_obj.users_collection else context.collection
+            col.objects.link(new_obj)
+
+            wheel_dummy = context.scene.objects.get(f"WHEEL_{c}")
+            if wheel_dummy:
+                new_obj.parent = wheel_dummy
+                new_obj.matrix_parent_inverse = wheel_dummy.matrix_world.inverted()
+            elif rim_obj.parent:
+                new_obj.parent = rim_obj.parent
+                new_obj.matrix_parent_inverse = rim_obj.parent.matrix_world.inverted()
+
+            created += 1
+
+        if created > 0:
+            self.report({'INFO'}, f"Created {created} RIM_BLUR mesh(es) and parented to wheels.")
+        else:
+            self.report({'INFO'}, "All RIM_BLUR meshes already exist or no RIM meshes found to duplicate.")
+        return {'FINISHED'}
+
+
+class KN5_OT_SyncBrakesIni(bpy.types.Operator):
+    """Synchronizes brake disc meshes to data/brakes.ini [DISCS_GRAPHICS] and configures ksBrakeDisc shader."""
+    bl_idname = "kn5.sync_brakes_ini"
+    bl_label = "Sync Brakes (brakes.ini)"
+    bl_description = "Finds DISC_LF/RF/LR/RR meshes and writes them to data/brakes.ini [DISCS_GRAPHICS], with optional ksBrakeDisc material setup"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    setup_materials: BoolProperty(
+        name="Configure ksBrakeDisc Material",
+        description="Automatically assign ksBrakeDisc shader to brake disc materials",
+        default=True
+    )
+    front_glow: FloatProperty(name="Front Max Glow", default=40.0, min=0.0, max=100.0)
+    rear_glow: FloatProperty(name="Rear Max Glow", default=20.0, min=0.0, max=100.0)
+
+    def execute(self, context):
+        data_dir = find_car_data_dir(context)
+        if not data_dir:
+            self.report({'ERROR'}, "Could not locate the car 'data/' directory.")
+            return {'CANCELLED'}
+
+        brakes_ini = os.path.join(data_dir, "brakes.ini")
+        scene_names_upper = {o.name.upper(): o.name for o in context.scene.objects if o.type == 'MESH'}
+
+        corners = ["LF", "RF", "LR", "RR"]
+        disc_map = {}
+        for c in corners:
+            found = None
+            for cand in [f"DISC_{c}", f"BRAKE_DISC_{c}", f"ROTOR_{c}", f"DISC_BRAKE_{c}"]:
+                if cand.upper() in scene_names_upper:
+                    found = scene_names_upper[cand.upper()]
+                    break
+            if found:
+                disc_map[f"DISC_{c}"] = found
+
+        if not disc_map:
+            self.report({'WARNING'}, "No brake disc meshes (DISC_LF/RF/LR/RR) found in scene.")
+            return {'CANCELLED'}
+
+        updates = {
+            "DISCS_GRAPHICS": {
+                **disc_map,
+                "FRONT_MAX_GLOW": f"{self.front_glow:.1f}",
+                "REAR_MAX_GLOW": f"{self.rear_glow:.1f}",
+                "LAG_HOT": "0.997",
+                "LAG_COOL": "0.99",
+            }
+        }
+        update_ini_file_values(brakes_ini, updates, create_missing_sections=True)
+
+        mats_updated = 0
+        if self.setup_materials:
+            for disc_name in disc_map.values():
+                obj = context.scene.objects.get(disc_name)
+                if obj and obj.data and obj.data.materials:
+                    for mat in obj.data.materials:
+                        if mat:
+                            ac = getattr(mat, "assettoCorsa", None)
+                            if ac and ac.shader_name != "ksBrakeDisc":
+                                ac.shader_name = "ksBrakeDisc"
+                                mats_updated += 1
+
+        msg = f"Synced {len(disc_map)} brake discs to data/brakes.ini!"
+        if mats_updated > 0:
+            msg += f" (Configured {mats_updated} ksBrakeDisc materials)"
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class KN5_OT_SyncMirrorsIni(bpy.types.Operator):
+    """Synchronizes mirror meshes to data/mirrors.ini, updates car.ini [GRAPHICS] MIRROR_POSITION, and sets up CSP Smart Mirrors."""
+    bl_idname = "kn5.sync_mirrors_ini"
+    bl_label = "Sync Mirrors (mirrors.ini)"
+    bl_description = "Writes MIRROR_C, MIRROR_R, MIRROR_L to data/mirrors.ini and aligns car.ini virtual mirror position"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        data_dir = find_car_data_dir(context)
+        if not data_dir:
+            self.report({'ERROR'}, "Could not locate the car 'data/' directory.")
+            return {'CANCELLED'}
+
+        mirrors_ini = os.path.join(data_dir, "mirrors.ini")
+        car_ini = os.path.join(data_dir, "car.ini")
+        scene_names_upper = {o.name.upper(): o.name for o in context.scene.objects if o.type == 'MESH'}
+
+        mirror_slots = [
+            ("MIRROR_C", ["MIRROR_C", "MIRROR_CENTER", "REARVIEW_MIRROR", "MIRROR_REARVIEW"]),
+            ("MIRROR_R", ["MIRROR_R", "MIRROR_RIGHT", "MIRROR_PASSENGER"]),
+            ("MIRROR_L", ["MIRROR_L", "MIRROR_LEFT", "MIRROR_DRIVER"]),
+        ]
+
+        found_mirrors = []
+        for default_name, cands in mirror_slots:
+            name_found = None
+            for cand in cands:
+                if cand.upper() in scene_names_upper:
+                    name_found = scene_names_upper[cand.upper()]
+                    break
+            if name_found:
+                found_mirrors.append(name_found)
+
+        if not found_mirrors:
+            self.report({'WARNING'}, "No mirror meshes (MIRROR_C, MIRROR_L, MIRROR_R) found in scene.")
+            return {'CANCELLED'}
+
+        lines = []
+        for idx, m_name in enumerate(found_mirrors):
+            lines.append(f"[MIRROR_{idx}]")
+            lines.append(f"NAME={m_name}")
+            lines.append("")
+
+        try:
+            with open(mirrors_ini, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+        except Exception as e:
+            self.report({'ERROR'}, f"Failed to write {mirrors_ini}: {e}")
+            return {'CANCELLED'}
+
+        mirror_c_obj = context.scene.objects.get(found_mirrors[0]) if found_mirrors else None
+        if mirror_c_obj and os.path.exists(car_ini):
+            pos_ac = blender_to_ac_pos(mirror_c_obj.matrix_world.translation)
+            try:
+                cp = configparser.ConfigParser(inline_comment_prefixes=(';', '#'), strict=False)
+                with open(car_ini, 'r', encoding='utf-8', errors='ignore') as f:
+                    cp.read_file(f)
+                offset_str = cp.get('BASIC', 'GRAPHICS_OFFSET', fallback='0,0,0')
+                parts = [float(p.strip()) for p in offset_str.split(',')]
+                if len(parts) >= 3:
+                    pos_ac = mathutils.Vector((pos_ac.x, pos_ac.y - parts[1], pos_ac.z - parts[2]))
+            except Exception:
+                pass
+            update_ini_text_file(car_ini, "GRAPHICS", {"MIRROR_POSITION": f"{pos_ac.x:.4f},{pos_ac.y:.4f},{pos_ac.z:.4f}"})
+
+        msg = f"Synced {len(found_mirrors)} mirror(s) to data/mirrors.ini and car.ini!"
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class KN5_OT_SyncDamageIni(bpy.types.Operator):
+    """Synchronizes deformable and detachable visual objects (bumpers, hood, trunk) to data/damage.ini."""
+    bl_idname = "kn5.sync_damage_ini"
+    bl_label = "Sync Damage (damage.ini)"
+    bl_description = "Detects FRONT_BUMPER, MOTORHOOD, REAR_BUMPER, TRUNK and writes [VISUAL_OBJECT_*] entries in data/damage.ini"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        data_dir = find_car_data_dir(context)
+        if not data_dir:
+            self.report({'ERROR'}, "Could not locate the car 'data/' directory.")
+            return {'CANCELLED'}
+
+        damage_ini = os.path.join(data_dir, "damage.ini")
+        scene_names_upper = {o.name.upper(): o.name for o in context.scene.objects if o.type == 'MESH'}
+
+        damage_templates = [
+            {
+                "cands": ["FRONT_BUMPER", "BUMPER_F", "GEO_BUMPER_F"],
+                "rot_axis": "-1,0,0", "rot_angle": "3", "mult_g": "0.1", "zone": "FRONT",
+                "min_spd": "30", "full_spd": "100", "osc_axis": "-1,0,0", "osc_min": "1", "osc_max": "5", "allowed_g": "1,0.1,0.1"
+            },
+            {
+                "cands": ["MOTORHOOD", "HOOD", "BONNET", "GEO_HOOD"],
+                "rot_axis": "1,0,0", "rot_angle": "-1", "mult_g": "0.1", "zone": "FRONT",
+                "min_spd": "30", "full_spd": "100", "osc_axis": "1,0,0", "osc_min": "0", "osc_max": "-2", "allowed_g": "1,0,0"
+            },
+            {
+                "cands": ["REAR_BUMPER", "BUMPER_R", "GEO_BUMPER_R"],
+                "rot_axis": "1,0,0", "rot_angle": "4", "mult_g": "0.4", "zone": "REAR",
+                "min_spd": "30", "full_spd": "100", "osc_axis": "1,0,0", "osc_min": "1", "osc_max": "6", "allowed_g": "1,1,1"
+            },
+            {
+                "cands": ["TRUNK", "BOOT", "TAILGATE"],
+                "rot_axis": "-1,0,0", "rot_angle": "-2", "mult_g": "0.2", "zone": "REAR",
+                "min_spd": "35", "full_spd": "100", "osc_axis": "-1,0,0", "osc_min": "1", "osc_max": "3", "allowed_g": "1,0.2,0.2"
+            },
+            {
+                "cands": ["WING", "SPOILER"],
+                "rot_axis": "1,0,0", "rot_angle": "5", "mult_g": "0.5", "zone": "REAR",
+                "min_spd": "40", "full_spd": "120", "osc_axis": "1,0,0", "osc_min": "1", "osc_max": "4", "allowed_g": "1,1,1"
+            },
+        ]
+
+        found_objects = []
+        for tmpl in damage_templates:
+            matched_name = None
+            for c in tmpl["cands"]:
+                if c.upper() in scene_names_upper:
+                    matched_name = scene_names_upper[c.upper()]
+                    break
+            if matched_name:
+                found_objects.append((matched_name, tmpl))
+
+        if not found_objects:
+            self.report({'WARNING'}, "No bumper, hood, trunk, or wing meshes found in scene.")
+            return {'CANCELLED'}
+
+        existing_lines = []
+        if os.path.exists(damage_ini):
+            with open(damage_ini, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if re.match(r'^\[VISUAL_OBJECT_\d+\]', line.strip(), re.IGNORECASE):
+                        break
+                    existing_lines.append(line)
+        else:
+            existing_lines = [
+                "[SCRATCHES]\nMAX_SPEED=20\nMIN_SPEED=0\n\n",
+                "[OSCILLATIONS]\nENABLED=1\n\n",
+                "[DAMAGE]\nINITIAL_LEVEL=20\n\n",
+            ]
+
+        out_content = "".join(existing_lines).rstrip() + "\n\n"
+        for idx, (name, tmpl) in enumerate(found_objects):
+            out_content += (
+                f"[VISUAL_OBJECT_{idx}]\n"
+                f"NAME={name}\n"
+                f"STATIC_ROTATION_AXIS={tmpl['rot_axis']}\n"
+                f"STATIC_ROTATION_ANGLE={tmpl['rot_angle']}\n"
+                f"MULT_G={tmpl['mult_g']}\n"
+                f"DAMAGE_ZONE={tmpl['zone']}\n"
+                f"MIN_SPEED={tmpl['min_spd']}\n"
+                f"FULL_SPEED={tmpl['full_spd']}\n"
+                f"OSCILLATION_AXIS={tmpl['osc_axis']}\n"
+                f"OSCILLATION_MIN_ANGLE={tmpl['osc_min']}\n"
+                f"OSCILLATION_MAX_ANGLE={tmpl['osc_max']}\n"
+                f"ALLOWED_G={tmpl['allowed_g']}\n\n"
+            )
+
+        with open(damage_ini, "w", encoding="utf-8") as f:
+            f.write(out_content)
+
+        msg = f"Synced {len(found_objects)} visual damage parts to data/damage.ini!"
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class KN5_OT_SyncInstrumentsIni(bpy.types.Operator):
+    """Synchronizes analog speedometer and tachometer needle meshes to data/analog_instruments.ini."""
+    bl_idname = "kn5.sync_instruments_ini"
+    bl_label = "Sync Gauges (analog_instruments.ini)"
+    bl_description = "Detects SPEED_NEEDLE, RPM_NEEDLE, FUEL_NEEDLE, WATER_NEEDLE and writes data/analog_instruments.ini"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    rpm_step: FloatProperty(name="RPM Step", default=0.033, description="Degrees rotation per RPM", precision=4)
+    speed_step: FloatProperty(name="Speed Step", default=1.0, description="Degrees rotation per km/h", precision=3)
+
+    def execute(self, context):
+        data_dir = find_car_data_dir(context)
+        if not data_dir:
+            self.report({'ERROR'}, "Could not locate the car 'data/' directory.")
+            return {'CANCELLED'}
+
+        ini_path = os.path.join(data_dir, "analog_instruments.ini")
+        scene_names_upper = {o.name.upper(): o.name for o in context.scene.objects}
+
+        rpm_needle = None
+        for cand in ["RPM_NEEDLE", "ARROW_RPM", "NEEDLE_RPM", "GEO_RPM_NEEDLE"]:
+            if cand.upper() in scene_names_upper:
+                rpm_needle = scene_names_upper[cand.upper()]
+                break
+
+        speed_needle = None
+        for cand in ["SPEED_NEEDLE", "ARROW_SPEED", "NEEDLE_SPEED", "GEO_SPEED_NEEDLE"]:
+            if cand.upper() in scene_names_upper:
+                speed_needle = scene_names_upper[cand.upper()]
+                break
+
+        fuel_needle = None
+        for cand in ["FUEL_NEEDLE", "ARROW_FUEL", "NEEDLE_FUEL"]:
+            if cand.upper() in scene_names_upper:
+                fuel_needle = scene_names_upper[cand.upper()]
+                break
+
+        water_needle = None
+        for cand in ["WATER_NEEDLE", "ARROW_WATER", "NEEDLE_WATER", "ARROW_WTEMP"]:
+            if cand.upper() in scene_names_upper:
+                water_needle = scene_names_upper[cand.upper()]
+                break
+
+        if not any([rpm_needle, speed_needle, fuel_needle, water_needle]):
+            self.report({'WARNING'}, "No needle objects (SPEED_NEEDLE, RPM_NEEDLE, etc.) found in scene.")
+            return {'CANCELLED'}
+
+        lines = ["; Generated by KN5 Studio", ""]
+        if rpm_needle:
+            lines.extend([
+                "[RPM_INDICATOR]",
+                f"OBJECT_NAME={rpm_needle}",
+                "ZERO=0",
+                f"STEP={self.rpm_step:.4f}",
+                "MIN_VALUE=0",
+                ""
+            ])
+        if speed_needle:
+            lines.extend([
+                "[SPEED_INDICATOR]",
+                f"OBJECT_NAME={speed_needle}",
+                "ZERO=0",
+                f"STEP={self.speed_step:.3f}",
+                ""
+            ])
+        if fuel_needle:
+            lines.extend([
+                "[FUEL_INDICATOR]",
+                f"OBJECT_NAME={fuel_needle}",
+                "ZERO=0",
+                "STEP=2.1",
+                ""
+            ])
+        if water_needle:
+            lines.extend([
+                "[WATER_TEMP]",
+                f"OBJECT_NAME={water_needle}",
+                "ZERO=-5",
+                "STEP=1.0",
+                "MIN_VALUE=50",
+                "LUT=(50=-1|70=23|90=45|110=67|130=90)",
+                ""
+            ])
+
+        with open(ini_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+
+        self.report({'INFO'}, f"Synced gauges to data/analog_instruments.ini!")
+        return {'FINISHED'}
+
+
+class KN5_OT_CreateExhaustDummy(bpy.types.Operator):
+    """Creates standard EXHAUST_0 dummy positioned at vehicle exhaust tip or rear bumper."""
+    bl_idname = "kn5.create_exhaust_dummy"
+    bl_label = "Add Exhaust Dummy (EXHAUST_0)"
+    bl_description = "Creates an empty dummy named EXHAUST_0 positioned at exhaust pipe or rear bumper"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        existing = context.scene.objects.get("EXHAUST_0")
+        if existing:
+            self.report({'INFO'}, "EXHAUST_0 already exists in scene.")
+            return {'FINISHED'}
+
+        col = context.collection or context.scene.collection
+        root = get_car_root(context)
+
+        pos = mathutils.Vector((0.45, 1.95, 0.28))
+        tube_obj = None
+        for o in context.scene.objects:
+            if o.type == 'MESH':
+                up = o.name.upper()
+                if "TUBE" in up or "EXHAUST" in up or "EGZOZ" in up:
+                    tube_obj = o
+                    break
+
+        if tube_obj and tube_obj.bound_box:
+            bb = [tube_obj.matrix_world @ mathutils.Vector(v) for v in tube_obj.bound_box]
+            max_y = max(v.y for v in bb)
+            avg_x = sum(v.x for v in bb) / len(bb)
+            avg_z = sum(v.z for v in bb) / len(bb)
+            pos = mathutils.Vector((avg_x, max_y, avg_z))
+        else:
+            rear_bumper = context.scene.objects.get("REAR_BUMPER")
+            if rear_bumper and rear_bumper.bound_box:
+                bb = [rear_bumper.matrix_world @ mathutils.Vector(v) for v in rear_bumper.bound_box]
+                pos = mathutils.Vector((0.40, max(v.y for v in bb), min(v.z for v in bb) + 0.10))
+
+        empty = bpy.data.objects.new("EXHAUST_0", None)
+        empty.empty_display_type = 'SINGLE_ARROW'
+        empty.empty_display_size = 0.3
+        empty.rotation_euler = (math.radians(-90), 0, 0)
+        empty.location = pos
+        if root:
+            empty.parent = root
+        col.objects.link(empty)
+
+        self.report({'INFO'}, f"Created EXHAUST_0 dummy at {tuple(round(v, 2) for v in pos)}.")
+        return {'FINISHED'}
+
+
+class KN5_OT_SyncExhaustFlamesCSP(bpy.types.Operator):
+    """Synchronizes EXHAUST_0 dummy coordinates into extension/ext_config.ini [EXHAUST_FLAMES]."""
+    bl_idname = "kn5.sync_exhaust_flames_csp"
+    bl_label = "Sync CSP Exhaust Flames"
+    bl_description = "Calculates EXHAUST_0 position and updates [EXHAUST_FLAMES] in extension/ext_config.ini"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        car_dir = find_car_directory(context)
+        if not car_dir:
+            self.report({'ERROR'}, "Could not locate the car directory.")
+            return {'CANCELLED'}
+
+        ex_obj = context.scene.objects.get("EXHAUST_0") or context.scene.objects.get("EXHAUST")
+        if not ex_obj:
+            self.report({'WARNING'}, "EXHAUST_0 dummy not found. Click 'Add Exhaust Dummy' first.")
+            return {'CANCELLED'}
+
+        ext_dir = os.path.join(car_dir, "extension")
+        os.makedirs(ext_dir, exist_ok=True)
+        ext_ini = os.path.join(ext_dir, "ext_config.ini")
+
+        pos_ac = blender_to_ac_pos(ex_obj.matrix_world.translation)
+
+        car_ini = os.path.join(car_dir, "data", "car.ini")
+        if os.path.exists(car_ini):
+            try:
+                cp = configparser.ConfigParser(inline_comment_prefixes=(';', '#'), strict=False)
+                with open(car_ini, 'r', encoding='utf-8', errors='ignore') as f:
+                    cp.read_file(f)
+                offset_str = cp.get('BASIC', 'GRAPHICS_OFFSET', fallback='0,0,0')
+                parts = [float(p.strip()) for p in offset_str.split(',')]
+                if len(parts) >= 3:
+                    pos_ac = mathutils.Vector((pos_ac.x, pos_ac.y - parts[1], pos_ac.z - parts[2]))
+            except Exception:
+                pass
+
+        updates = {
+            "EXHAUST_FLAMES": {
+                "POSITION": f"{pos_ac.x:.4f}, {pos_ac.y:.4f}, {pos_ac.z:.4f}",
+                "DIRECTION": "0.0, 0.0, -1.0",
+                "DAMAGE_ZONE": "REAR",
+                "DISCHARGE_DELAY": "0.1",
+                "FLAME_CHANCE": "0.7",
+            }
+        }
+        update_ini_file_values(ext_ini, updates, create_missing_sections=True)
+
+        self.report({'INFO'}, f"Updated [EXHAUST_FLAMES] in extension/ext_config.ini ({pos_ac.x:.3f}, {pos_ac.y:.3f}, {pos_ac.z:.3f})!")
+        return {'FINISHED'}
+
+
+class KN5_OT_SyncWipersCSP(bpy.types.Operator):
+    """Configures Custom Shaders Patch wiper rain trace in extension/ext_config.ini [WIPERS_TRACE]."""
+    bl_idname = "kn5.sync_wipers_csp"
+    bl_label = "Sync CSP Wiper Rain Trace"
+    bl_description = "Detects Wiper_L, Wiper_R and windscreen mesh to configure [WIPERS_TRACE] in extension/ext_config.ini"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        car_dir = find_car_directory(context)
+        if not car_dir:
+            self.report({'ERROR'}, "Could not locate the car directory.")
+            return {'CANCELLED'}
+
+        ext_dir = os.path.join(car_dir, "extension")
+        os.makedirs(ext_dir, exist_ok=True)
+        ext_ini = os.path.join(ext_dir, "ext_config.ini")
+
+        wipers = []
+        for o in context.scene.objects:
+            up = o.name.upper()
+            if "WIPER" in up and o.type == 'MESH':
+                wipers.append(o.name)
+
+        if not wipers:
+            self.report({'WARNING'}, "No wiper meshes found (e.g. Wiper_L, Wiper_R).")
+            return {'CANCELLED'}
+
+        glass_mesh = "EXT_GLASS"
+        for cand in ["Windshield", "WindSchield_Line", "EXT_GLASS", "GEO_WINDSCREEN"]:
+            if cand in context.scene.objects:
+                glass_mesh = cand
+                break
+
+        updates = {
+            "WIPERS_TRACE_0": {
+                "SURFACE": glass_mesh,
+                "WIPERS": ", ".join(wipers),
+            }
+        }
+        update_ini_file_values(ext_ini, updates, create_missing_sections=True)
+
+        self.report({'INFO'}, f"Configured CSP [WIPERS_TRACE_0] for {', '.join(wipers)} on '{glass_mesh}'!")
         return {'FINISHED'}
 
 
@@ -2137,6 +3220,12 @@ class KN5_OT_AutoFixScene(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
+        if context.mode != 'OBJECT' and bpy.ops.object.mode_set.poll():
+            try:
+                bpy.ops.object.mode_set(mode='OBJECT')
+            except Exception:
+                pass
+
         objs = list(context.selected_objects)
         if not objs:
             objs = [o for o in context.scene.objects if not o.name.startswith("__")]
@@ -2151,11 +3240,16 @@ class KN5_OT_AutoFixScene(bpy.types.Operator):
             if obj.type == 'MESH':
                 # Apply scale if not 1.0
                 if any(abs(s - 1.0) > 0.001 for s in obj.scale):
-                    bpy.ops.object.select_all(action='DESELECT')
+                    for o in context.selected_objects:
+                        o.select_set(False)
                     obj.select_set(True)
                     context.view_layer.objects.active = obj
                     try:
-                        bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+                        if hasattr(context, "temp_override"):
+                            with context.temp_override(selected_objects=[obj], active_object=obj):
+                                bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+                        else:
+                            bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
                         fixed_scale += 1
                     except Exception as e:
                         print(f"Auto-fix warning on '{obj.name}': {e}")
@@ -2165,15 +3259,54 @@ class KN5_OT_AutoFixScene(bpy.types.Operator):
                     obj.data.uv_layers.new(name="UVMap")
                     fixed_uv += 1
 
-        # Restore previous selection
-        bpy.ops.object.select_all(action='DESELECT')
+        # 3. Check and clean any broken tyre compounds in data/tyres.ini
+        fixed_tyres_count = 0
+        car_dir = find_car_directory(context)
+        if car_dir:
+            tyre_ini_file = os.path.join(car_dir, "data", "tyres.ini")
+            if os.path.exists(tyre_ini_file):
+                try:
+                    import configparser
+                    tp = configparser.ConfigParser(inline_comment_prefixes=(';', '#'), strict=False)
+                    with open(tyre_ini_file, 'r', encoding='utf-8', errors='ignore') as tf:
+                        tp.read_file(tf)
+                    broken_tyre_secs = []
+                    for s in tp.sections():
+                        s_up = s.upper()
+                        if (s_up.startswith("FRONT_") or s_up.startswith("REAR_")) and not s_up.startswith("THERMAL"):
+                            opts = {o.upper() for o in tp.options(s)}
+                            if not {"RATE", "DAMP"}.issubset(opts):
+                                broken_tyre_secs.append(s)
+                    if broken_tyre_secs:
+                        with open(tyre_ini_file, 'r', encoding='utf-8', errors='ignore') as tf:
+                            tlines = tf.readlines()
+                        cleaned_tlines = []
+                        skip_sec = False
+                        for l in tlines:
+                            sm = re.match(r'^\[([^\]]+)\]', l.strip())
+                            if sm:
+                                skip_sec = sm.group(1).strip() in broken_tyre_secs
+                            if not skip_sec:
+                                cleaned_tlines.append(l)
+                        with open(tyre_ini_file, 'w', encoding='utf-8') as tf:
+                            tf.writelines(cleaned_tlines)
+                        fixed_tyres_count = len(broken_tyre_secs)
+                except Exception as e:
+                    print(f"Auto-fix tyres warning: {e}")
+
+        # Restore previous selection safely
+        for o in context.selected_objects:
+            o.select_set(False)
         for o in prev_selected:
             if o.name in context.scene.objects:
                 o.select_set(True)
         if prev_active and prev_active.name in context.scene.objects:
             context.view_layer.objects.active = prev_active
 
-        self.report({'INFO'}, f"Auto-fix complete: Applied scale to {fixed_scale} object(s), added UV map to {fixed_uv} mesh(es).")
+        msg_parts = [f"Applied scale to {fixed_scale} object(s)", f"added UV map to {fixed_uv} mesh(es)"]
+        if fixed_tyres_count > 0:
+            msg_parts.append(f"cleaned {fixed_tyres_count} broken tyre compound(s) from tyres.ini")
+        self.report({'INFO'}, f"Auto-fix complete: {', '.join(msg_parts)}.")
         return {'FINISHED'}
 
 
@@ -2321,10 +3454,33 @@ class KN5_OT_SetupTransparentMeshes(bpy.types.Operator):
 # ---------------------------------------------------------------------------
 
 # Shaders and material name patterns that indicate emissive/light meshes
-_LIGHT_SHADERS = {"gl", "ksperPixelatMultiMap_emissive", "ksemissive"}
-_HEADLIGHT_KEYWORDS = {"headlamp", "headlight", "faro", "lamp", "beam", "fog", "antiniebla"}
-_BRAKE_KEYWORDS = {"brake", "fren", "rear", "stop", "tail", "ferno", "glow_rear"}
-_TURN_KEYWORDS = {"turn", "signal", "blink", "intermitente", "wing_light", "indicator"}
+_LIGHT_SHADERS = {"gl", "ksperpixelatmultimap_emissive", "ksemissive"}
+_DRL_KEYWORDS = {
+    "drl", "daytime", "gunduz", "gündüz", "angeleye", "angel_eye", "angel",
+    "halo", "running", "strip_led", "led_strip", "eyebrow"
+}
+_FOG_REAR_KEYWORDS = {
+    "fog_rear", "rear_fog", "antifog_rear", "fog_r", "sis_arka", "arka_sis", "back_fog", "retrofog"
+}
+_FOG_FRONT_KEYWORDS = {
+    "fog_front", "front_fog", "antifog_front", "fog_f", "sis_on", "sis_ön", "on_sis", "ön_sis",
+    "fog", "sis", "antiniebla", "faro_niebla", "antifog", "nebel"
+}
+_REVERSE_KEYWORDS = {
+    "reverse", "geri", "retro", "marcia_indietro", "rueckfahr", "back_light", "reverse_light", "rev_light"
+}
+_TURN_KEYWORDS = {
+    "turn", "signal", "blink", "intermitente", "wing_light", "indicator", "sinyal", "flasher", "hazard", "arrow"
+}
+_BRAKE_KEYWORDS = {
+    "brake", "fren", "stop", "tail", "ferno", "glow_rear", "taillight", "rear_light", "arka_far", "stop_light"
+}
+_HEADLIGHT_KEYWORDS = {
+    "headlamp", "headlight", "faro", "lamp", "beam", "kisa", "uzun", "lowbeam", "highbeam", "far", "on_far", "ön_far"
+}
+_EXTRA_KEYWORDS = {
+    "extra", "interior_light", "ambient", "ambiyans", "tavan", "dome", "strobe", "cakar", "çakar"
+}
 _DISC_KEYWORDS = {"disc", "disk", "rotor", "caliper", "kaliper", "pinza", "pad", "disco"}
 
 
@@ -2348,19 +3504,43 @@ def _is_disc_or_wheel_part(mesh_name: str, mat_name: str = "", obj=None) -> bool
 
 
 def _guess_light_type(mesh_name: str, mat_name: str) -> str:
-    """Heuristic to classify a light mesh as HEADLIGHT, BRAKE, or TURN/OTHER."""
+    """Heuristic to classify a light mesh into Assetto Corsa & CSP light categories."""
     if _is_disc_or_wheel_part(mesh_name, mat_name):
         return "HEADLIGHT"
     combined = (mesh_name + " " + mat_name).lower()
-    for kw in _BRAKE_KEYWORDS:
-        if kw in combined:
-            return "BRAKE"
-    for kw in _TURN_KEYWORDS:
-        if kw in combined:
-            return "TURN"
-    for kw in _HEADLIGHT_KEYWORDS:
-        if kw in combined:
-            return "HEADLIGHT"
+
+    # 1. Reverse light (Geri vites)
+    if any(kw in combined for kw in _REVERSE_KEYWORDS):
+        return "REVERSE"
+
+    # 2. Turn signals (Sinyaller)
+    if any(kw in combined for kw in _TURN_KEYWORDS):
+        return "TURN"
+
+    # 3. Rear fog light (Arka sis farı)
+    if any(kw in combined for kw in _FOG_REAR_KEYWORDS) or ("fog" in combined and any(r in combined for r in ["rear", "back", "arka"])):
+        return "FOG_REAR"
+
+    # 4. Front fog light (Ön sis farı)
+    if any(kw in combined for kw in _FOG_FRONT_KEYWORDS):
+        return "FOG_FRONT"
+
+    # 5. DRL (Daytime Running Light / Gündüz Farı)
+    if any(kw in combined for kw in _DRL_KEYWORDS):
+        return "DRL"
+
+    # 6. Extra lights (CSP Extra Switches / Tavan / Çakar)
+    if any(kw in combined for kw in _EXTRA_KEYWORDS):
+        return "EXTRA_A"
+
+    # 7. Brake lights (Fren / Stop)
+    if any(kw in combined for kw in _BRAKE_KEYWORDS):
+        return "BRAKE"
+
+    # 8. Headlights (Ön farlar)
+    if any(kw in combined for kw in _HEADLIGHT_KEYWORDS):
+        return "HEADLIGHT"
+
     return "HEADLIGHT"
 
 
@@ -2370,6 +3550,18 @@ def _default_color_for_type(light_type: str) -> str:
         return "220,0,0"
     elif light_type == "TURN":
         return "200,50,0"
+    elif light_type == "DRL":
+        return "220,230,255"
+    elif light_type == "FOG_FRONT":
+        return "200,200,120"
+    elif light_type == "FOG_REAR":
+        return "255,10,10"
+    elif light_type == "REVERSE":
+        return "220,220,220"
+    elif light_type == "EXTRA_A":
+        return "200,200,150"
+    elif light_type == "EXTRA_B":
+        return "200,200,200"
     return "200,200,100"
 
 
@@ -2421,9 +3613,15 @@ class KN5_LightEntry(bpy.types.PropertyGroup):
     light_type: EnumProperty(
         name="Type",
         items=[
-            ('HEADLIGHT', "Headlight (LIGHT)", "Far / Headlight"),
-            ('BRAKE', "Brake (BRAKE)", "Fren / Brake light"),
-            ('TURN', "Turn/Signal", "Sinyal / Turn indicator"),
+            ('HEADLIGHT', "Headlight (LIGHT)", "Far / Headlight - Main toggle light"),
+            ('BRAKE', "Brake (BRAKE)", "Fren / Brake light - Activates on braking"),
+            ('TURN', "Turn/Signal (CSP)", "Sinyal / Turn indicator (Left/Right/Hazard)"),
+            ('DRL', "DRL (Gündüz Farı)", "Gündüz Farı / Daytime Running Lights (LED/Angel Eyes)"),
+            ('FOG_FRONT', "Front Fog (Ön Sis)", "Ön Sis Farı / Front Fog lights (CSP Extra A)"),
+            ('FOG_REAR', "Rear Fog (Arka Sis)", "Arka Sis Farı / Rear Fog lights (CSP Extra B)"),
+            ('REVERSE', "Reverse (Geri Vites)", "Geri Vites Lambası / Reverse light"),
+            ('EXTRA_A', "Extra A (CSP Switch)", "CSP Ekstra Aydınlatma A (Alt+Num7)"),
+            ('EXTRA_B', "Extra B (CSP Switch)", "CSP Ekstra Aydınlatma B (Alt+Num8)"),
         ],
         default='HEADLIGHT',
     )
@@ -2469,11 +3667,17 @@ class KN5_OT_SelectLightMesh(bpy.types.Operator):
 
 
 class KN5_OT_DetectLightMeshes(bpy.types.Operator):
-    """Auto-detect emissive/GL meshes in the scene and populate the light list."""
+    """Auto-detect light meshes in the scene and populate the light list."""
     bl_idname = "kn5.detect_light_meshes"
     bl_label = "Auto-Detect Light Meshes"
-    bl_description = "Scans all meshes for GL/emissive shaders and builds a light entry list"
+    bl_description = "Scans meshes starting with 'light_' (and GL/emissive materials) and builds a light entry list"
     bl_options = {'REGISTER', 'UNDO'}
+
+    only_prefix: BoolProperty(
+        name="Only light_ Prefix",
+        default=True,
+        description="Only detect mesh objects whose names start with 'light_' (Case-insensitive)",
+    )
 
     def execute(self, context):
         lights_props = context.scene.kn5_lights
@@ -2488,10 +3692,26 @@ class KN5_OT_DetectLightMeshes(bpy.types.Operator):
             # Skip any brake disc, caliper, rotor, or wheel component
             if _is_disc_or_wheel_part(obj.name, "", obj):
                 continue
+
+            name_lower = obj.name.lower()
+            is_light_prefixed = name_lower.startswith("light_")
+
+            # Sadece light_ ile başlayan objeleri al
+            if self.only_prefix and not is_light_prefixed:
+                continue
+
+            mesh_name = obj.name
+            if mesh_name in existing_names:
+                continue
+
+            # Check materials and shaders
+            mat_name = ""
+            shader_match = False
             for slot in obj.material_slots:
                 mat = slot.material
                 if not mat:
                     continue
+                mat_name = mat.name
                 if _is_disc_or_wheel_part(obj.name, mat.name, obj):
                     continue
                 ac = getattr(mat, "assettoCorsa", None)
@@ -2500,34 +3720,42 @@ class KN5_OT_DetectLightMeshes(bpy.types.Operator):
                 shader = getattr(ac, "shader_name", "")
                 if shader.lower() == "ksbrakedisc":
                     continue
-                shader_match = (shader.lower() in _LIGHT_SHADERS
-                                or "emissive" in shader.lower()
-                                or shader.lower() == "gl")
-                name_match = any(
-                    keyword in (obj.name + " " + mat.name).lower()
-                    for keyword in (_HEADLIGHT_KEYWORDS | (_BRAKE_KEYWORDS - {"rear"}) | _TURN_KEYWORDS)
-                )
-                if shader_match or name_match:
-                    mesh_name = obj.name
-                    if mesh_name not in existing_names:
-                        entry = lights_props.entries.add()
-                        entry.mesh_name = mesh_name
-                        entry.mesh_object = obj
-                        lt = _guess_light_type(mesh_name, mat.name)
-                        entry.light_type = lt
-                        entry.color = _default_color_for_type(lt)
-                        if lt == "BRAKE":
-                            entry.off_color = "1.7,0,0"
-                        if lt == "TURN":
-                            entry.pitline = True
-                            entry.special = True
-                        existing_names.add(mesh_name)
-                        found += 1
+                if (shader.lower() in _LIGHT_SHADERS
+                        or "emissive" in shader.lower()
+                        or shader.lower() == "gl"):
+                    shader_match = True
+                    break
 
+            all_keywords = (
+                _HEADLIGHT_KEYWORDS | (_BRAKE_KEYWORDS - {"rear"}) | _TURN_KEYWORDS |
+                _DRL_KEYWORDS | _FOG_FRONT_KEYWORDS | _FOG_REAR_KEYWORDS | _REVERSE_KEYWORDS | _EXTRA_KEYWORDS
+            )
+            name_match = any(
+                keyword in (obj.name + " " + mat_name).lower()
+                for keyword in all_keywords
+            )
+
+            # Eşleşme kabul: ya prefix uyumu ya da shader/keyword uyumu
+            if is_light_prefixed or shader_match or name_match:
+                entry = lights_props.entries.add()
+                entry.mesh_name = mesh_name
+                entry.mesh_object = obj
+                lt = _guess_light_type(mesh_name, mat_name)
+                entry.light_type = lt
+                entry.color = _default_color_for_type(lt)
+                if lt == "BRAKE":
+                    entry.off_color = "1.7,0,0"
+                elif lt == "TURN":
+                    entry.pitline = True
+                    entry.special = True
+                existing_names.add(mesh_name)
+                found += 1
+
+        prefix_note = " (sadece 'light_' ile başlayanlar)" if self.only_prefix else ""
         if found == 0:
-            self.report({'WARNING'}, "No GL/emissive light meshes found. Make sure materials have GL shader assigned.")
+            self.report({'WARNING'}, f"Işık objesi bulunamadı{prefix_note}. Obje isimlerinin 'light_' ile başladığından emin olun.")
         else:
-            self.report({'INFO'}, f"Detected {found} light mesh(es).")
+            self.report({'INFO'}, f"{found} ışık objesi algılandı{prefix_note}.")
         return {'FINISHED'}
 
 
@@ -2585,15 +3813,77 @@ class KN5_OT_ImportLightsINI(bpy.types.Operator, ImportHelper):
                 entry.light_type = 'BRAKE'
                 brake_idx += 1
             else:
-                # Guess from properties
-                if special or pitline:
+                # Guess from name & properties
+                mname_low = name.lower()
+                if special or pitline or any(kw in mname_low for kw in _TURN_KEYWORDS):
                     entry.light_type = 'TURN'
+                elif any(kw in mname_low for kw in _DRL_KEYWORDS):
+                    entry.light_type = 'DRL'
+                elif any(kw in mname_low for kw in _FOG_REAR_KEYWORDS) or ("fog" in mname_low and any(r in mname_low for r in ["rear", "arka"])):
+                    entry.light_type = 'FOG_REAR'
+                elif any(kw in mname_low for kw in _FOG_FRONT_KEYWORDS):
+                    entry.light_type = 'FOG_FRONT'
+                elif any(kw in mname_low for kw in _REVERSE_KEYWORDS):
+                    entry.light_type = 'REVERSE'
                 else:
                     entry.light_type = 'HEADLIGHT'
                 light_idx += 1
 
+        # Check and import additional CSP lights from extension/ext_config.ini if present
+        try:
+            car_dir = os.path.dirname(os.path.abspath(self.filepath))
+            if os.path.basename(car_dir).lower() == "data":
+                car_dir = os.path.dirname(car_dir)
+            ext_ini_path = os.path.join(car_dir, "extension", "ext_config.ini")
+            if os.path.exists(ext_ini_path):
+                csp_cfg = configparser.ConfigParser()
+                csp_cfg.optionxform = str
+                try:
+                    csp_cfg.read(ext_ini_path, encoding='utf-8')
+                except Exception:
+                    csp_cfg.read(ext_ini_path, encoding='latin-1')
+
+                mesh_to_entry = {e.mesh_name: e for e in lights_props.entries}
+                csp_type_map = [
+                    ("EMISSIVE_REVERSE_", "REVERSE"),
+                    ("EMISSIVE_DRL_", "DRL"),
+                    ("EMISSIVE_FOG_FRONT_", "FOG_FRONT"),
+                    ("EMISSIVE_FOG_REAR_", "FOG_REAR"),
+                    ("EMISSIVE_EXTRA_A_", "EXTRA_A"),
+                    ("EMISSIVE_EXTRA_B_", "EXTRA_B"),
+                ]
+
+                for sec in csp_cfg.sections():
+                    sec_up = sec.upper()
+                    matched_type = None
+                    for prefix, l_type in csp_type_map:
+                        if sec_up.startswith(prefix):
+                            matched_type = l_type
+                            break
+                    if matched_type:
+                        m_names = csp_cfg.get(sec, "NAME", fallback="")
+                        color_val = csp_cfg.get(sec, "COLOR", fallback="")
+                        for item in m_names.split(","):
+                            clean_m = item.strip()
+                            if not clean_m:
+                                continue
+                            if clean_m in mesh_to_entry:
+                                mesh_to_entry[clean_m].light_type = matched_type
+                            else:
+                                new_e = lights_props.entries.add()
+                                new_e.mesh_name = clean_m
+                                new_e.mesh_object = context.scene.objects.get(clean_m)
+                                new_e.light_type = matched_type
+                                if color_val:
+                                    new_e.color = color_val.split(";")[0].strip()
+                                else:
+                                    new_e.color = _default_color_for_type(matched_type)
+                                mesh_to_entry[clean_m] = new_e
+        except Exception as e:
+            print(f"Error checking ext_config.ini during import: {e}")
+
         total = len(lights_props.entries)
-        self.report({'INFO'}, f"Imported {total} light entries ({brake_idx} brake, {light_idx} headlight/other).")
+        self.report({'INFO'}, f"Imported {total} light entries ({brake_idx} brake, {light_idx} headlight/other/CSP).")
         return {'FINISHED'}
 
 
@@ -2639,6 +3929,12 @@ class KN5_OT_ExportLightsINI(bpy.types.Operator, ExportHelper):
         brake_idx = 0
         light_idx = 0
         turn_entries = []
+        reverse_entries = []
+        drl_entries = []
+        fog_front_entries = []
+        fog_rear_entries = []
+        extra_a_entries = []
+        extra_b_entries = []
 
         for entry in lights_props.entries:
             mesh_name = entry.mesh_name.strip() or (
@@ -2655,7 +3951,51 @@ class KN5_OT_ExportLightsINI(bpy.types.Operator, ExportHelper):
                 lines.append("")
             elif entry.light_type == 'TURN':
                 turn_entries.append(entry)
-            else:
+                lines.append(f"[LIGHT_{light_idx}]")
+                light_idx += 1
+                lines.append(f"NAME={mesh_name}")
+                lines.append(f"COLOR={entry.color}")
+                if entry.off_color:
+                    lines.append(f"OFF_COLOR={entry.off_color}")
+                lines.append("PITLINE=1")
+                lines.append("SPECIAL=1")
+                lines.append("")
+            elif entry.light_type == 'REVERSE':
+                # Do NOT put reverse light in vanilla lights.ini [LIGHT_x] to avoid it turning on with headlights
+                reverse_entries.append(entry)
+            elif entry.light_type == 'DRL':
+                drl_entries.append(entry)
+                # Include in vanilla lights.ini as [LIGHT_x] so vanilla AC headlights light them up
+                lines.append(f"[LIGHT_{light_idx}]")
+                light_idx += 1
+                lines.append(f"NAME={mesh_name}")
+                lines.append(f"COLOR={entry.color}")
+                if entry.off_color:
+                    lines.append(f"OFF_COLOR={entry.off_color}")
+                lines.append("")
+            elif entry.light_type == 'FOG_FRONT':
+                fog_front_entries.append(entry)
+                lines.append(f"[LIGHT_{light_idx}]")
+                light_idx += 1
+                lines.append(f"NAME={mesh_name}")
+                lines.append(f"COLOR={entry.color}")
+                if entry.off_color:
+                    lines.append(f"OFF_COLOR={entry.off_color}")
+                lines.append("")
+            elif entry.light_type == 'FOG_REAR':
+                fog_rear_entries.append(entry)
+                lines.append(f"[LIGHT_{light_idx}]")
+                light_idx += 1
+                lines.append(f"NAME={mesh_name}")
+                lines.append(f"COLOR={entry.color}")
+                if entry.off_color:
+                    lines.append(f"OFF_COLOR={entry.off_color}")
+                lines.append("")
+            elif entry.light_type == 'EXTRA_A':
+                extra_a_entries.append(entry)
+            elif entry.light_type == 'EXTRA_B':
+                extra_b_entries.append(entry)
+            else:  # HEADLIGHT
                 lines.append(f"[LIGHT_{light_idx}]")
                 light_idx += 1
                 lines.append(f"NAME={mesh_name}")
@@ -2671,8 +4011,10 @@ class KN5_OT_ExportLightsINI(bpy.types.Operator, ExportHelper):
         with open(self.filepath, "w", encoding="utf-8") as f:
             f.write("\n".join(lines))
 
-        # If turn signals are present, configure them for Custom Shaders Patch (CSP) in extension/ext_config.ini
-        if turn_entries:
+        # If CSP extended lights are present, configure them in extension/ext_config.ini
+        has_csp = bool(turn_entries or reverse_entries or drl_entries or fog_front_entries or fog_rear_entries or extra_a_entries or extra_b_entries)
+        csp_count = 0
+        if has_csp:
             try:
                 car_dir = find_car_directory(context)
                 if not car_dir:
@@ -2683,65 +4025,157 @@ class KN5_OT_ExportLightsINI(bpy.types.Operator, ExportHelper):
                 os.makedirs(ext_dir, exist_ok=True)
                 ext_ini_path = os.path.join(ext_dir, "ext_config.ini")
 
-                left_front, left_side, left_rear = [], [], []
-                right_front, right_side, right_rear = [], [], []
-
-                for te in turn_entries:
-                    mname = te.mesh_name.strip() or (te.mesh_object.name if te.mesh_object else "")
-                    up = mname.upper()
-                    obj = te.mesh_object or context.scene.objects.get(mname)
-                    pos_x = obj.matrix_world.translation.x if obj else 0.0
-                    pos_y = obj.matrix_world.translation.y if obj else 0.0
-
-                    is_left = ("LEFT" in up or "_LF" in up or "_LR" in up or "SOL" in up or "_L_" in up or pos_x > 0.05)
-                    is_side = ("WING" in up or "SIDE" in up or "CAMURLUK" in up or abs(pos_y) < 1.1)
-                    is_rear = ("REAR" in up or "BACK" in up or "ARKA" in up or "_LR" in up or "_RR" in up or pos_y > 1.1)
-
-                    target_list = (left_rear if is_rear else (left_side if is_side else left_front)) if is_left else \
-                                  (right_rear if is_rear else (right_side if is_side else right_front))
-                    if mname not in target_list:
-                        target_list.append(mname)
-
                 csp_blocks = [
                     "; ==============================================================================",
-                    "; CSP TURN SIGNALS / SİNYALLER (Alt + Sol / Alt + Sağ / Alt + Aşağı)",
+                    "; CSP LIGHTS & EMISSIVES (Generated by KN5 Studio)",
                     "; =============================================================================="
                 ]
 
-                idx_l = 0
-                for loc_tag, m_list in [("FRONT", left_front), ("SIDE", left_side), ("BACK", left_rear)]:
-                    if m_list:
-                        csp_blocks.append(f"[EMISSIVE_TURNSIGNAL_LEFT_{idx_l}]")
-                        csp_blocks.append(f"NAME = {', '.join(m_list)}")
-                        csp_blocks.append("COLOR = 25, 10, 0, 15")
-                        csp_blocks.append("LAG = 0.1")
-                        csp_blocks.append("SIMULATE_HEATING = 0")
-                        csp_blocks.append(f"LOCATION = {loc_tag}\n")
-                        idx_l += 1
+                # 1. Turn signals (Left / Right / Hazard)
+                if turn_entries:
+                    left_front, left_side, left_rear = [], [], []
+                    right_front, right_side, right_rear = [], [], []
 
-                idx_r = 0
-                for loc_tag, m_list in [("FRONT", right_front), ("SIDE", right_side), ("BACK", right_rear)]:
-                    if m_list:
-                        csp_blocks.append(f"[EMISSIVE_TURNSIGNAL_RIGHT_{idx_r}]")
-                        csp_blocks.append(f"NAME = {', '.join(m_list)}")
-                        csp_blocks.append("COLOR = 25, 10, 0, 15")
+                    for te in turn_entries:
+                        mname = te.mesh_name.strip() or (te.mesh_object.name if te.mesh_object else "")
+                        up = mname.upper()
+                        obj = te.mesh_object or context.scene.objects.get(mname)
+                        pos_x = obj.matrix_world.translation.x if obj else 0.0
+                        pos_y = obj.matrix_world.translation.y if obj else 0.0
+
+                        is_left = ("LEFT" in up or "_LF" in up or "_LR" in up or "SOL" in up or "_L_" in up or up.endswith(("_L", ".L")) or pos_x > 0.05)
+                        is_side = ("WING" in up or "SIDE" in up or "CAMURLUK" in up or abs(pos_y) < 1.1)
+                        is_rear = ("REAR" in up or "BACK" in up or "ARKA" in up or "_LR" in up or "_RR" in up or pos_y > 1.1)
+
+                        target_list = (left_rear if is_rear else (left_side if is_side else left_front)) if is_left else \
+                                      (right_rear if is_rear else (right_side if is_side else right_front))
+                        if mname not in target_list:
+                            target_list.append(mname)
+
+                    idx_l = 0
+                    for loc_tag, m_list in [("FRONT", left_front), ("SIDE", left_side), ("BACK", left_rear)]:
+                        if m_list:
+                            csp_blocks.append(f"[EMISSIVE_TURNSIGNAL_LEFT_{idx_l}]")
+                            csp_blocks.append(f"NAME = {', '.join(m_list)}")
+                            csp_blocks.append("COLOR = 25, 10, 0, 15")
+                            csp_blocks.append("LAG = 0.1")
+                            csp_blocks.append("SIMULATE_HEATING = 0")
+                            csp_blocks.append(f"LOCATION = {loc_tag}\n")
+                            idx_l += 1
+                            csp_count += 1
+
+                    idx_r = 0
+                    for loc_tag, m_list in [("FRONT", right_front), ("SIDE", right_side), ("BACK", right_rear)]:
+                        if m_list:
+                            csp_blocks.append(f"[EMISSIVE_TURNSIGNAL_RIGHT_{idx_r}]")
+                            csp_blocks.append(f"NAME = {', '.join(m_list)}")
+                            csp_blocks.append("COLOR = 25, 10, 0, 15")
+                            csp_blocks.append("LAG = 0.1")
+                            csp_blocks.append("SIMULATE_HEATING = 0")
+                            csp_blocks.append(f"LOCATION = {loc_tag}\n")
+                            idx_r += 1
+                            csp_count += 1
+
+                # 2. Reverse light (Geri vites)
+                if reverse_entries:
+                    rev_names = [re.mesh_name.strip() or (re.mesh_object.name if re.mesh_object else "") for re in reverse_entries]
+                    clean_rev = [n for n in rev_names if n]
+                    if clean_rev:
+                        csp_blocks.append("[EMISSIVE_REVERSE_0]")
+                        csp_blocks.append(f"NAME = {', '.join(clean_rev)}")
+                        csp_blocks.append("COLOR = 220, 220, 220, 15")
                         csp_blocks.append("LAG = 0.1")
-                        csp_blocks.append("SIMULATE_HEATING = 0")
-                        csp_blocks.append(f"LOCATION = {loc_tag}\n")
-                        idx_r += 1
+                        csp_blocks.append("SIMULATE_HEATING = 0.1\n")
+                        csp_count += len(clean_rev)
+
+                # 3. DRL (Daytime Running Lights / Gündüz Farı)
+                if drl_entries:
+                    drl_names = [de.mesh_name.strip() or (de.mesh_object.name if de.mesh_object else "") for de in drl_entries]
+                    clean_drl = [n for n in drl_names if n]
+                    if clean_drl:
+                        csp_blocks.append("[EMISSIVE_DRL_0]")
+                        csp_blocks.append(f"NAME = {', '.join(clean_drl)}")
+                        csp_blocks.append("COLOR = 200, 210, 225, 10")
+                        csp_blocks.append("LAG = 0.05")
+                        csp_blocks.append("SIMULATE_HEATING = 0\n")
+                        csp_count += len(clean_drl)
+
+                # 4. Front Fog Lights (Ön Sis Farları - CSP Extra A switchable)
+                if fog_front_entries:
+                    ff_names = [fe.mesh_name.strip() or (fe.mesh_object.name if fe.mesh_object else "") for fe in fog_front_entries]
+                    clean_ff = [n for n in ff_names if n]
+                    if clean_ff:
+                        csp_blocks.append("[EMISSIVE_FOG_FRONT_0]")
+                        csp_blocks.append(f"NAME = {', '.join(clean_ff)}")
+                        csp_blocks.append("COLOR = 200, 200, 150, 15")
+                        csp_blocks.append("LAG = 0.1")
+                        csp_blocks.append("SIMULATE_HEATING = 0.2")
+                        csp_blocks.append("ACT_AS_EXTRA_A = 1\n")
+                        csp_count += len(clean_ff)
+
+                # 5. Rear Fog Lights (Arka Sis Farları - CSP Extra B switchable)
+                if fog_rear_entries:
+                    rf_names = [fe.mesh_name.strip() or (fe.mesh_object.name if fe.mesh_object else "") for fe in fog_rear_entries]
+                    clean_rf = [n for n in rf_names if n]
+                    if clean_rf:
+                        csp_blocks.append("[EMISSIVE_FOG_REAR_0]")
+                        csp_blocks.append(f"NAME = {', '.join(clean_rf)}")
+                        csp_blocks.append("COLOR = 255, 10, 10, 20")
+                        csp_blocks.append("LAG = 0.1")
+                        csp_blocks.append("SIMULATE_HEATING = 0.2")
+                        csp_blocks.append("ACT_AS_EXTRA_B = 1\n")
+                        csp_count += len(clean_rf)
+
+                # 6. Extra A (CSP Extra Switch A)
+                if extra_a_entries:
+                    ea_names = [e.mesh_name.strip() or (e.mesh_object.name if e.mesh_object else "") for e in extra_a_entries]
+                    clean_ea = [n for n in ea_names if n]
+                    if clean_ea:
+                        csp_blocks.append("[EMISSIVE_EXTRA_A_0]")
+                        csp_blocks.append(f"NAME = {', '.join(clean_ea)}")
+                        csp_blocks.append("COLOR = 200, 200, 150, 15")
+                        csp_blocks.append("LAG = 0.1")
+                        csp_blocks.append("SIMULATE_HEATING = 0.2\n")
+                        csp_count += len(clean_ea)
+
+                # 7. Extra B (CSP Extra Switch B)
+                if extra_b_entries:
+                    eb_names = [e.mesh_name.strip() or (e.mesh_object.name if e.mesh_object else "") for e in extra_b_entries]
+                    clean_eb = [n for n in eb_names if n]
+                    if clean_eb:
+                        csp_blocks.append("[EMISSIVE_EXTRA_B_0]")
+                        csp_blocks.append(f"NAME = {', '.join(clean_eb)}")
+                        csp_blocks.append("COLOR = 200, 200, 200, 15")
+                        csp_blocks.append("LAG = 0.1")
+                        csp_blocks.append("SIMULATE_HEATING = 0.2\n")
+                        csp_count += len(clean_eb)
 
                 existing_ext = ""
                 if os.path.exists(ext_ini_path):
                     with open(ext_ini_path, "r", encoding="utf-8", errors="ignore") as ef:
                         existing_ext = ef.read()
 
+                # Clean previous KN5 managed CSP light blocks
+                csp_prefixes = (
+                    "[EMISSIVE_TURNSIGNAL_",
+                    "[EMISSIVE_REVERSE_",
+                    "[EMISSIVE_DRL_",
+                    "[EMISSIVE_FOG_FRONT_",
+                    "[EMISSIVE_FOG_REAR_",
+                    "[EMISSIVE_EXTRA_A_",
+                    "[EMISSIVE_EXTRA_B_",
+                    "; ==============================================================================",
+                    "; CSP LIGHTS & EMISSIVES",
+                    "; CSP TURN SIGNALS",
+                )
                 cleaned_ext_lines = []
                 skipping = False
                 for eline in existing_ext.splitlines():
-                    if eline.strip().startswith("[EMISSIVE_TURNSIGNAL_"):
+                    trimmed = eline.strip()
+                    if any(trimmed.startswith(p) for p in csp_prefixes):
                         skipping = True
                         continue
-                    elif eline.strip().startswith("[") and skipping:
+                    elif trimmed.startswith("[") and skipping:
                         skipping = False
                     if not skipping:
                         cleaned_ext_lines.append(eline)
@@ -2751,9 +4185,10 @@ class KN5_OT_ExportLightsINI(bpy.types.Operator, ExportHelper):
                 with open(ext_ini_path, "w", encoding="utf-8") as ef:
                     ef.write(final_ext_text)
             except Exception as e:
-                print(f"Error updating CSP turn signals in ext_config.ini: {e}")
+                print(f"Error updating CSP lights in ext_config.ini: {e}")
 
-        self.report({'INFO'}, f"Exported lights.ini: {brake_idx} brake + {light_idx} light entries (and {len(turn_entries)} turn signals to ext_config.ini) → {self.filepath}")
+        csp_info = f" (+ {csp_count} CSP ext_config.ini entries)" if has_csp else ""
+        self.report({'INFO'}, f"Exported lights.ini: {brake_idx} brake + {light_idx} light entries{csp_info} → {self.filepath}")
         return {'FINISHED'}
 
 
@@ -2771,15 +4206,15 @@ class KN5_OT_AddLightEntry(bpy.types.Operator):
             entry.mesh_name = context.active_object.name
             entry.mesh_object = context.active_object
             mat = context.active_object.active_material
-            if mat:
-                lt = _guess_light_type(entry.mesh_name, mat.name)
-                entry.light_type = lt
-                entry.color = _default_color_for_type(lt)
-                if lt == "BRAKE":
-                    entry.off_color = "1.7,0,0"
-                if lt == "TURN":
-                    entry.pitline = True
-                    entry.special = True
+            mat_name = mat.name if mat else ""
+            lt = _guess_light_type(entry.mesh_name, mat_name)
+            entry.light_type = lt
+            entry.color = _default_color_for_type(lt)
+            if lt == "BRAKE":
+                entry.off_color = "1.7,0,0"
+            elif lt == "TURN":
+                entry.pitline = True
+                entry.special = True
         lights_props.active_index = len(lights_props.entries) - 1
         return {'FINISHED'}
 
@@ -2865,11 +4300,33 @@ class KN5_UL_LightEntryList(bpy.types.UIList):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)
             # Type icon
-            type_icons = {'HEADLIGHT': 'LIGHT_SUN', 'BRAKE': 'COLORSET_01_VEC', 'TURN': 'COLORSET_09_VEC'}
+            type_icons = {
+                'HEADLIGHT': 'LIGHT_SUN',
+                'BRAKE': 'COLORSET_01_VEC',
+                'TURN': 'COLORSET_09_VEC',
+                'DRL': 'LIGHT_HEMI',
+                'FOG_FRONT': 'LIGHT_SPOT',
+                'FOG_REAR': 'COLORSET_02_VEC',
+                'REVERSE': 'DRIVER',
+                'EXTRA_A': 'LIGHT_AREA',
+                'EXTRA_B': 'LIGHT_POINT',
+            }
             ic = type_icons.get(item.light_type, 'LIGHT')
             row.label(text="", icon=ic)
-            row.label(text=item.mesh_name or (item.mesh_object.name if item.mesh_object else ""))
-            row.label(text=item.light_type, icon='NONE')
+            m_text = item.mesh_name or (item.mesh_object.name if item.mesh_object else "")
+            row.label(text=m_text)
+            type_labels = {
+                'HEADLIGHT': 'Headlight',
+                'BRAKE': 'Brake',
+                'TURN': 'Signal',
+                'DRL': 'DRL',
+                'FOG_FRONT': 'Front Fog',
+                'FOG_REAR': 'Rear Fog',
+                'REVERSE': 'Reverse',
+                'EXTRA_A': 'Extra A',
+                'EXTRA_B': 'Extra B',
+            }
+            row.label(text=type_labels.get(item.light_type, item.light_type), icon='NONE')
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
             layout.label(text=item.mesh_name)
@@ -2912,6 +4369,18 @@ def find_car_directory(context=None, filepath=None):
             if parent == curr:
                 break
             curr = parent
+
+    fallbacks = [
+        r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\2010_symbol",
+        r"C:\Users\Fatih\Desktop\2010_symbol",
+        r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\my_custom_car",
+        r"C:\Users\Fatih\Desktop\thalia",
+        r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\thalia",
+    ]
+    for fb in fallbacks:
+        if os.path.exists(os.path.join(fb, "skins")) or os.path.exists(os.path.join(fb, "data")):
+            return fb
+
     return candidates[0] if candidates else None
 
 
@@ -3074,7 +4543,8 @@ class KN5_OT_BakeCarAO(bpy.types.Operator):
                 temp_nodes.append((m, t_node))
 
         # 4. Configure selection and render engine
-        bpy.ops.object.select_all(action='DESELECT')
+        for o in context.selected_objects:
+            o.select_set(False)
         for o in body_objs:
             o.select_set(True)
         context.view_layer.objects.active = body_objs[0]
@@ -3323,7 +4793,12 @@ class KN5_OT_SmartAutoRename(bpy.types.Operator):
 
                 prefix = "LF" if (is_front and is_left) else ("RF" if (is_front and not is_left) else ("LR" if (not is_front and is_left) else "RR"))
 
-                if any(k in n for k in ['rim', 'llanta']):
+                if any(k in n for k in ['blur', 'flou']):
+                    if any(k in n for k in ['tyre', 'tire']):
+                        new_name = f"TYRE_BLUR_{prefix}"
+                    else:
+                        new_name = f"RIM_BLUR_{prefix}"
+                elif any(k in n for k in ['rim', 'llanta']):
                     new_name = f"RIM_{prefix}"
                 elif any(k in n for k in ['caliper', 'kaliper', 'pinza']):
                     new_name = f"CALIPER_{prefix}"
@@ -3356,6 +4831,91 @@ class KN5_OT_SmartAutoRename(bpy.types.Operator):
             elif self.rename_body and any(k in n for k in ['chapa', 'body', 'carroceria', 'exterior_body', 'kaporta', 'gövde', 'govde']) and 'door' not in n and 'puerta' not in n and 'kapi' not in n and 'kapı' not in n:
                 new_name = "BODY"
 
+            # 7. Bumpers, Hood, Trunk, Wing (Damage & Visuals)
+            elif any(k in n for k in ['bumper', 'paragolpes', 'parachoques', 'tampon', 'sto-stange', 'stoßstange']):
+                if pos.y < center_y or any(k in n for k in ['front', 'delant', 'on_', '_on_', 'avant', 'vorne']):
+                    new_name = "FRONT_BUMPER"
+                else:
+                    new_name = "REAR_BUMPER"
+            elif any(k in n for k in ['hood', 'bonnet', 'capo', 'capot', 'motorhood', 'motor_hood', 'kaput']):
+                new_name = "MOTORHOOD"
+            elif any(k in n for k in ['trunk', 'boot', 'maletero', 'coffre', 'bagaj']):
+                new_name = "TRUNK"
+            elif any(k in n for k in ['spoiler', 'aleron', 'spoyler', 'wing']) and 'wing_base' not in n and 'signal' not in n:
+                new_name = "WING"
+
+            # 8. Wipers
+            elif any(k in n for k in ['wiper', 'limpia', 'essuie', 'silecek']):
+                if pos.x > 0.05 or 'left' in n or '_l' in n:
+                    new_name = "WIPER_L"
+                else:
+                    new_name = "WIPER_R"
+
+            # 9. Gauges & Needles
+            elif any(k in n for k in ['needle', 'arrow', 'aguja', 'ibre', 'ibre_']):
+                if any(k in n for k in ['rpm', 'devir', 'tacho']):
+                    new_name = "RPM_NEEDLE"
+                elif any(k in n for k in ['speed', 'kmh', 'mph', 'hiz', 'hız']):
+                    new_name = "SPEED_NEEDLE"
+                elif any(k in n for k in ['fuel', 'benzin', 'yakit', 'yakıt']):
+                    new_name = "FUEL_NEEDLE"
+                elif any(k in n for k in ['water', 'temp', 'hararet', 'su']):
+                    new_name = "WATER_NEEDLE"
+
+            # 10. Exhaust
+            elif any(k in n for k in ['exhaust', 'escape', 'auspuff', 'egzoz']) or (n.startswith('tube') or '_tube' in n):
+                new_name = "EXHAUST_0"
+
+            # 11. Doors
+            elif any(k in n for k in ['door', 'puerta', 'kapi', 'kapı', 'tur']):
+                is_front = pos.y < center_y
+                is_left = pos.x > center_x
+                if any(tag in n for tag in ['_lf', '_fl', ' lf', ' fl']) or n.endswith(('lf', 'fl')):
+                    is_front, is_left = True, True
+                elif any(tag in n for tag in ['_rf', '_fr', ' rf', ' fr']) or n.endswith(('rf', 'fr')):
+                    is_front, is_left = True, False
+                elif any(tag in n for tag in ['_lr', '_rl', '_bl', ' lr', ' rl', ' bl']) or n.endswith(('lr', 'rl', 'bl')):
+                    is_front, is_left = False, True
+                elif any(tag in n for tag in ['_rr', '_br', ' rr', ' br']) or n.endswith(('rr', 'br')):
+                    is_front, is_left = False, False
+                else:
+                    if any(k in n for k in ['delant', 'front', 'on_', '_on_', 'avant', 'vorne']):
+                        is_front = True
+                    elif any(k in n for k in ['tras', 'rear', 'back', 'arka_', '_arka_', 'heck']):
+                        is_front = False
+                    if any(k in n for k in ['left', 'izq', 'sol', '_l_']):
+                        is_left = True
+                    elif any(k in n for k in ['right', 'der', 'sag', 'sağ', '_r_']):
+                        is_left = False
+                prefix = "LF" if (is_front and is_left) else ("RF" if (is_front and not is_left) else ("LR" if (not is_front and is_left) else "RR"))
+                new_name = f"DOOR_{prefix}"
+
+            # 12. Shifter / Handbrake / Pedals / Interior
+            elif any(k in n for k in ['shifter', 'vites', 'gear_stick', 'gearstick', 'shift_knob', 'shift_hr']) or n == 'shift':
+                new_name = "SHIFT_HR"
+            elif any(k in n for k in ['handbrake', 'el_freni', 'freno_mano', 'hand_brake']):
+                new_name = "HANDBRAKE"
+            elif any(k in n for k in ['paddle', 'kulakcik', 'kulakçık']):
+                if pos.x > 0.0 or any(k in n for k in ['left', 'izq', 'sol', '_l']):
+                    new_name = "PADDLE_L"
+                else:
+                    new_name = "PADDLE_R"
+            elif any(k in n for k in ['pedal', 'gas_pedal', 'gaz_pedal', 'accelerat']):
+                if any(k in n for k in ['gas', 'gaz', 'accel']):
+                    new_name = "PEDAL_GAS"
+                elif any(k in n for k in ['brake', 'fren']):
+                    new_name = "PEDAL_BRAKE"
+                elif any(k in n for k in ['clutch', 'debriyaj']):
+                    new_name = "PEDAL_CLUTCH"
+            elif any(k in n for k in ['seat', 'koltuk', 'asiento']) and 'belt' not in n:
+                new_name = "SEATS"
+            elif any(k in n for k in ['belt', 'kemer', 'cinturon']):
+                new_name = "BELTS"
+            elif any(k in n for k in ['rollcage', 'cage', 'takla']):
+                new_name = "ROLLCAGE"
+            elif any(k in n for k in ['engine', 'motor']) and 'hood' not in n and 'bonnet' not in n and 'capo' not in n and 'mount' not in n:
+                new_name = "ENGINE"
+
             if new_name and obj.name != new_name:
                 if new_name in bpy.data.objects and bpy.data.objects[new_name] != obj:
                     obj.name = f"{new_name}_001"
@@ -3378,7 +4938,7 @@ class KN5_OT_CreateMissingDummies(bpy.types.Operator):
         col = context.collection or context.scene.collection
         created = []
 
-        root = context.scene.objects.get("CAR_ROOT") or context.scene.objects.get("SCENE_ROOT") or context.scene.objects.get("RootNode")
+        root = get_car_root(context)
         anchors = compute_smart_cockpit_anchors(context)
 
         # 1. Cockpit HR
@@ -3582,6 +5142,8 @@ REGISTER_CLASSES = (
     KN5_NodeProperties,
     KN5_OT_CreateTrackDummy,
     KN5_OT_SetupCarHierarchy,
+    KN5_OT_SyncObjectMeshNames,
+    KN5_OT_CreateAutoCollider,
     KN5_OT_CreatePartAnimation,
     KN5_OT_ExportAnimationFBX,
     KN5_OT_AutoRigWheels,
@@ -3617,6 +5179,15 @@ REGISTER_CLASSES = (
     KN5_OT_SmartAutoRename,
     KN5_OT_CreateMissingDummies,
     KN5_OT_GeneratePowerGraph,
+    KN5_OT_SyncBlurredObjectsIni,
+    KN5_OT_CreateRimBlurMeshes,
+    KN5_OT_SyncBrakesIni,
+    KN5_OT_SyncMirrorsIni,
+    KN5_OT_SyncDamageIni,
+    KN5_OT_SyncInstrumentsIni,
+    KN5_OT_CreateExhaustDummy,
+    KN5_OT_SyncExhaustFlamesCSP,
+    KN5_OT_SyncWipersCSP,
 )
 
 

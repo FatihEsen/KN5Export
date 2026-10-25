@@ -7,6 +7,10 @@ if (Test-Path $dst) {
         Copy-Item -Path $_.FullName -Destination $dst -Force
         Write-Host "Synced: $($_.Name)"
     }
+    if (Test-Path "$src\blender_manifest.toml") {
+        Copy-Item -Path "$src\blender_manifest.toml" -Destination $dst -Force
+        Write-Host "Synced: blender_manifest.toml"
+    }
     if (Test-Path "$dst\__pycache__") {
         Remove-Item -Path "$dst\__pycache__\*" -Recurse -Force
     }

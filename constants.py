@@ -113,7 +113,7 @@ MATERIAL_PRESETS = {
         },
     },
     "CHROME": {
-        "label": "Chrome / Rim Alloy (Reflective)",
+        "label": "Chrome / Mirror (High Reflection)",
         "shader": "ksPerPixelReflection",
         "blend_mode": BLEND_OPAQUE,
         "alpha_tested": False,
@@ -127,6 +127,24 @@ MATERIAL_PRESETS = {
             "fresnelC": 0.65,
             "fresnelEXP": 1.8,
             "fresnelMaxLevel": 0.98,
+            "isAdditive": 0.0,
+        },
+    },
+    "RIM_ALLOY": {
+        "label": "Rim Alloy (Satin / Mat-Parlak)",
+        "shader": "ksPerPixelReflection",
+        "blend_mode": BLEND_OPAQUE,
+        "alpha_tested": False,
+        "depth_mode": DEPTH_NORMAL,
+        "slots": ["txDiffuse"],
+        "props": {
+            "ksAmbient": 0.25,
+            "ksDiffuse": 0.35,
+            "ksSpecular": 0.70,
+            "ksSpecularEXP": 75.0,
+            "fresnelC": 0.12,
+            "fresnelEXP": 2.5,
+            "fresnelMaxLevel": 0.38,
             "isAdditive": 0.0,
         },
     },
@@ -353,6 +371,37 @@ MATERIAL_PRESETS = {
             "isAdditive": 1.0,
         },
     },
+    "STICKER_DECAL": {
+        "label": "Sticker / Decal (Transparent Logo)",
+        "shader": "ksPerPixelAlpha",
+        "blend_mode": BLEND_ALPHA_BLEND,
+        "alpha_tested": False,
+        "depth_mode": DEPTH_NORMAL,
+        "slots": ["txDiffuse"],
+        "props": {
+            "ksAmbient": 0.35,
+            "ksDiffuse": 0.45,
+            "ksSpecular": 0.30,
+            "ksSpecularEXP": 50.0,
+            "fresnelC": 0.05,
+            "fresnelEXP": 4.5,
+            "fresnelMaxLevel": 0.40,
+        },
+    },
+    "STICKER_CUTOUT": {
+        "label": "Sticker / Badge (Alpha Cutout Hard Edge)",
+        "shader": "ksPerPixelAT",
+        "blend_mode": BLEND_OPAQUE,
+        "alpha_tested": True,
+        "depth_mode": DEPTH_NORMAL,
+        "slots": ["txDiffuse"],
+        "props": {
+            "ksAmbient": 0.35,
+            "ksDiffuse": 0.45,
+            "ksSpecular": 0.30,
+            "ksSpecularEXP": 50.0,
+        },
+    },
 }
 
 # Standard Track Objects and Prefixes
@@ -392,6 +441,8 @@ CAR_DUMMIES = [
 
 # Intelligent Material Name Patterns for Auto-Configuration
 MATERIAL_NAME_PATTERNS = [
+    # 0. Stickers, Decals, Badges, Logos, Emblems
+    (r"(?:sticker|decal|logo|badge|emblem|arma|etiket|seeklogo)", "STICKER_DECAL"),
     # 1. Windscreen / Windshield
     (r"(?:windscreen|windshield|wind_shield|on_cam|oncam)", "WINDSCREEN"),
     # 2. Glass / Transparent Windows / Headlight Outer Glass / Defroster
@@ -400,7 +451,9 @@ MATERIAL_NAME_PATTERNS = [
     (r"(?:bulb|bulbs|ampul|reflector|faro_interno)", "LIGHT_BULBS_OPAQUE"),
     # 4. Emissive / Dashboard Glow / Additive Warning Lights
     (r"(?:glow|emissive|isadditive|dial|dash_warning|gauge_glow|dash_light)", "LIGHT_EMISSIVE_GL"),
-    # 4. Chrome / Mirrors / Reflective Silver
+    # 4.1 Rims / Alloy Wheels (Satin / Semi-Gloss Metal)
+    (r"(?:rim|cerch|llanta|jant|alloy)", "RIM_ALLOY"),
+    # 4.2 Chrome / Mirrors / Reflective Silver
     (r"(?:chrome|krom|mirror|ayna|espejo|spiegel|silver_gloss)", "CHROME"),
     # 5. Carbon Fiber
     (r"(?:carbon|karbon)", "CARBON_FIBER"),

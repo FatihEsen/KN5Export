@@ -65,24 +65,24 @@ class KN5_PT_SidebarMain(bpy.types.Panel):
         layout = self.layout
 
         box = layout.box()
-        box.label(text="⚡ KN5 Quick Actions", icon='FILE_REFRESH')
+        box.label(text="⚡ Primary Actions", icon='FILE_REFRESH')
         row = box.row(align=True)
         row.scale_y = 1.3
         row.operator("export_scene.kn5", text="Export KN5", icon='EXPORT')
         row.operator("import_scene.kn5", text="Import KN5", icon='IMPORT')
 
         box_val = layout.box()
-        box_val.label(text="✔ Scene Health", icon='CHECKMARK')
+        box_val.label(text="✔ Scene Diagnostics", icon='CHECKMARK')
         row = box_val.row(align=True)
-        row.operator("kn5.validate_scene", text="Validate", icon='VIEWZOOM')
-        row.operator("kn5.auto_fix_scene", text="Auto-Fix", icon='MODIFIER')
+        row.operator("kn5.validate_scene", text="Validate Scene", icon='VIEWZOOM')
+        row.operator("kn5.auto_fix_scene", text="Auto-Fix All", icon='MODIFIER')
         row_tex = box_val.row(align=True)
-        audit_op = row_tex.operator("kn5.audit_repair_textures", text="Audit", icon='IMAGE')
+        audit_op = row_tex.operator("kn5.audit_repair_textures", text="Audit Textures", icon='IMAGE')
         audit_op.repair = False
-        repair_op = row_tex.operator("kn5.audit_repair_textures", text="Repair", icon='FILE_REFRESH')
+        repair_op = row_tex.operator("kn5.audit_repair_textures", text="Repair Links", icon='FILE_REFRESH')
         repair_op.repair = True
 
-        layout.label(text="Follow steps 1 → 2 → 3 below.", icon='INFO')
+        layout.label(text="Workflow: 1 Setup → 2 Materials → 3 Physics & Export", icon='INFO')
 
 
 def _draw_checklist_row(box_check, context, label, is_ok, role_name):
@@ -97,12 +97,12 @@ def _draw_checklist_row(box_check, context, label, is_ok, role_name):
 
 
 # ---------------------------------------------------------------------------
-# STEP 1 — Setup: structure, rig, dummies, track spawns
+# STEP 1 — Setup: hierarchy, wheel rig, driver empties
 # ---------------------------------------------------------------------------
 
 class KN5_PT_Step1Setup(bpy.types.Panel):
     """Step 1: car structure, naming, wheel rig and driver."""
-    bl_label = "🏎️ 1 — Car Setup: Structure & Rig"
+    bl_label = "🏎️ 1 — Car Hierarchy & Rigging"
     bl_idname = "KN5_PT_Step1Setup"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -114,41 +114,57 @@ class KN5_PT_Step1Setup(bpy.types.Panel):
         scene_objs = context.scene.objects
         active_obj = context.active_object
 
-        # 1A. Hierarchy helpers
+        # 1A. Hierarchy & Naming helpers
         box = layout.box()
-        box.label(text="⚡ Car Hierarchy", icon='OUTLINER_OB_ARMATURE')
+        box.label(text="⚡ Hierarchy & Dummies", icon='OUTLINER_OB_ARMATURE')
         col = box.column(align=True)
         col.operator("kn5.setup_car_hierarchy", text="Create Standard Hierarchy", icon='ADD')
-        col.operator("kn5.create_missing_dummies", text="Create Missing Dummies", icon='ADD')
-        col.operator("kn5.smart_auto_rename", text="Smart Auto-Rename All", icon='FILE_REFRESH')
+        r1 = col.row(align=True)
+        r1.operator("kn5.create_missing_dummies", text="Create Dummies", icon='ADD')
+        r1.operator("kn5.smart_auto_rename", text="Smart Rename", icon='FILE_REFRESH')
+        col.operator("kn5.sync_object_mesh_names", text="Sync Object & Mesh Names", icon='LINKED')
 
-        # 1B. Role assignment (only when something selected)
+        # 1B. Wheels & driver rig
+        bw = layout.box()
+        bw.label(text="🛞 Rigging: Wheels & Components", icon='MOD_ARMATURE')
+        col = bw.column(align=True)
+        col.operator("kn5.auto_rig_wheels", text="Auto-Rig Wheels & Rims", icon='AUTO')
+        r_blur = col.row(align=True)
+        r_blur.operator("kn5.sync_blurred_objects_ini", text="Sync Rim Blur → INI", icon='FILE_REFRESH')
+        r_blur.operator("kn5.create_rim_blur_meshes", text="Create Blur Meshes", icon='ADD')
+        r_rig = col.row(align=True)
+        r_rig.operator("kn5.create_driver_dummies", text="Driver Dummies", icon='EMPTY_AXIS')
+        r_rig.operator("kn5.create_exhaust_dummy", text="Exhaust Dummy", icon='EMPTY_SINGLE_ARROW')
+
+        # 1C. Role assignment (only when something selected)
         if active_obj:
             bq = layout.box()
             bq.label(text=f"Selected: '{active_obj.name}'", icon='OBJECT_DATA')
-            grid1 = bq.grid_flow(columns=2, align=True)
-            for text, role in [
-                ("Steering (STEER_HR)", "STEER_HR"),
-                ("Cockpit (COCKPIT_HR)", "COCKPIT_HR"),
-                ("Body (BODY)", "BODY"),
-                ("Glass (EXT_GLASS)", "EXT_GLASS"),
-            ]:
-                op = grid1.operator("kn5.quick_rename_role", text=text)
-                op.role_name = role
-            bq.label(text="Wheels / Rims:")
-            gw = bq.grid_flow(columns=4, align=True)
-            for w in ["LF", "RF", "LR", "RR"]:
-                op = gw.operator("kn5.quick_rename_role", text=f"WHEEL_{w}")
-                op.role_name = f"WHEEL_{w}"
-            gr = bq.grid_flow(columns=4, align=True)
-            for r in ["LF", "RF", "LR", "RR"]:
-                op = gr.operator("kn5.quick_rename_role", text=f"RIM_{r}")
-                op.role_name = f"RIM_{r}"
+            button_rows = [
+                [("Steering", "STEER_HR"), ("Cockpit", "COCKPIT_HR"), ("Body", "BODY"), ("Glass", "EXT_GLASS")],
+                [("Door LF", "DOOR_LF"), ("Door RF", "DOOR_RF"), ("Door LR", "DOOR_LR"), ("Door RR", "DOOR_RR")],
+                [("Front Bumper", "FRONT_BUMPER"), ("Rear Bumper", "REAR_BUMPER"), ("Hood", "MOTORHOOD"), ("Trunk", "TRUNK")],
+                [("Left Mirror", "MIRROR_L"), ("Right Mirror", "MIRROR_R"), ("Center Mirror", "MIRROR_C"), ("Wing", "WING")],
+                [(f"WHEEL_{w}", f"WHEEL_{w}") for w in ["LF", "RF", "LR", "RR"]],
+                [(f"RIM_{r}", f"RIM_{r}") for r in ["LF", "RF", "LR", "RR"]],
+                [(f"RIM_BLUR_{b}", f"RIM_BLUR_{b}") for b in ["LF", "RF", "LR", "RR"]],
+                [(f"DISC_{d}", f"DISC_{d}") for d in ["LF", "RF", "LR", "RR"]],
+                [(f"CALIPER_{c}", f"CALIPER_{c}") for c in ["LF", "RF", "LR", "RR"]],
+                [("Shifter", "SHIFT_HR"), ("Handbrake", "HANDBRAKE"), ("Paddle L", "PADDLE_L"), ("Paddle R", "PADDLE_R")],
+                [("Gas Pedal", "PEDAL_GAS"), ("Brake Pedal", "PEDAL_BRAKE"), ("Clutch Pedal", "PEDAL_CLUTCH"), ("Footrest", "FOOTREST")],
+                [("Speed Needle", "SPEED_NEEDLE"), ("RPM Needle", "RPM_NEEDLE"), ("Fuel Needle", "FUEL_NEEDLE"), ("Water Needle", "WATER_NEEDLE")],
+                [("Left Wiper", "WIPER_L"), ("Right Wiper", "WIPER_R"), ("Exhaust", "EXHAUST_0"), ("Driver Eyes", "DRIVEREYES")],
+                [("Seats", "SEATS"), ("Seat Belts", "BELTS"), ("Rollcage", "ROLLCAGE"), ("Engine", "ENGINE")],
+            ]
+            for row_items in button_rows:
+                r = bq.row(align=True)
+                for text, role in row_items:
+                    op = r.operator("kn5.quick_rename_role", text=text)
+                    op.role_name = role
 
-        # 1C. Live checklist (compact)
+        # 1D. Live checklist (compact)
         bc = layout.box()
-        bc.label(text="📋 Checklist", icon='CHECKBOX_HLT')
-        bc.operator("kn5.validate_car_for_ac", text="Validate Car Folder for AC", icon='CHECKMARK')
+        bc.label(text="📋 Structure Checklist", icon='CHECKBOX_HLT')
         _draw_checklist_row(bc, context, "COCKPIT_HR",
                             any("COCKPIT_HR" in o.name for o in scene_objs), "COCKPIT_HR")
         _draw_checklist_row(bc, context, "STEER_HR",
@@ -169,16 +185,35 @@ class KN5_PT_Step1Setup(bpy.types.Panel):
         else:
             row_s.label(text=f"✖ Suspensions: {len(susp_found)}/4", icon='ERROR')
             row_s.operator("kn5.create_missing_dummies", text="Fix", icon='ADD')
+        blur_found = [w for w in ["LF", "RF", "LR", "RR"] if any(f"RIM_BLUR_{w}" in o.name for o in scene_objs)]
+        if len(blur_found) == 4:
+            row_b = bc.row(align=True)
+            row_b.label(text="✔ Rim Blur: 4/4", icon='CHECKMARK')
+        elif len(blur_found) > 0:
+            row_b = bc.row(align=True)
+            row_b.label(text=f"⚠ Rim Blur: {len(blur_found)}/4", icon='INFO')
+            row_b.operator("kn5.sync_blurred_objects_ini", text="Sync INI", icon='FILE_REFRESH')
+
+        discs_found = [w for w in ["LF", "RF", "LR", "RR"] if any(f"DISC_{w}" in o.name for o in scene_objs)]
+        row_d = bc.row(align=True)
+        if len(discs_found) == 4:
+            row_d.label(text="✔ Brake Discs: 4/4", icon='CHECKMARK')
+        elif len(discs_found) > 0:
+            row_d.label(text=f"⚠ Brake Discs: {len(discs_found)}/4", icon='INFO')
+            row_d.operator("kn5.sync_brakes_ini", text="Sync INI", icon='FILE_REFRESH')
+        else:
+            row_d.label(text="✖ Brake Discs: 0/4", icon='INFO')
+
+        mirrors_found = [m for m in ["MIRROR_L", "MIRROR_R", "MIRROR_C"] if any(m in o.name for o in scene_objs)]
+        row_m = bc.row(align=True)
+        if len(mirrors_found) == 3:
+            row_m.label(text="✔ Mirrors: 3/3", icon='CHECKMARK')
+        else:
+            row_m.label(text=f"⚠ Mirrors: {len(mirrors_found)}/3", icon='INFO')
+            row_m.operator("kn5.sync_mirrors_ini", text="Sync INI", icon='FILE_REFRESH')
+
         _draw_checklist_row(bc, context, "DRIVER_POS + EYES",
                             any("DRIVER_POS" in o.name for o in scene_objs), "DRIVER_POS")
-
-        # 1D. Wheels, driver, cameras rig
-        bw = layout.box()
-        bw.label(text="🛞 Rig: Wheels / Driver / Cameras", icon='MOD_ARMATURE')
-        col = bw.column(align=True)
-        col.operator("kn5.auto_rig_wheels", text="Auto-Rig Wheels & Rims", icon='AUTO')
-        col.operator("kn5.create_driver_dummies", text="Add Driver Dummies", icon='EMPTY_AXIS')
-        col.operator("kn5.setup_car_cameras", text="Setup Camera Rig", icon='CAMERA_DATA')
 
 
 # ---------------------------------------------------------------------------
@@ -187,7 +222,7 @@ class KN5_PT_Step1Setup(bpy.types.Panel):
 
 class KN5_PT_Step2Materials(bpy.types.Panel):
     """Step 2: car shaders, transparency, paint, AO and lights."""
-    bl_label = "🎨 2 — Car Materials, Paint & Light"
+    bl_label = "🎨 2 — Shaders, Paint & Lights"
     bl_idname = "KN5_PT_Step2Materials"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -198,25 +233,27 @@ class KN5_PT_Step2Materials(bpy.types.Panel):
         layout = self.layout
 
         bm = layout.box()
-        bm.label(text="🎨 Shader Setup", icon='MATERIAL')
+        bm.label(text="🎨 Shaders & Materials", icon='MATERIAL')
         col = bm.column(align=True)
-        col.operator("kn5.auto_detect_all_materials", text="Auto-Configure All Materials", icon='AUTO')
-        col.operator("kn5.setup_transparent_meshes", text="Auto-Configure Glass", icon='SHADING_RENDERED')
-        col.operator("kn5.setup_glossy_paint_chrome", text="Glossy Paint & Chrome", icon='SHADING_RENDERED')
-        col.operator("kn5.generate_csp_config", text="Generate CSP Config", icon='SCRIPT')
+        col.operator("kn5.auto_detect_all_materials", text="Auto-Configure All Shaders", icon='AUTO')
+        row_m = col.row(align=True)
+        row_m.operator("kn5.setup_transparent_meshes", text="Configure Glass", icon='SHADING_RENDERED')
+        row_m.operator("kn5.setup_glossy_paint_chrome", text="Glossy Paint & Alloy", icon='SHADING_RENDERED')
 
         ba = layout.box()
         ba.label(text="🖌️ Paint & Skins", icon='SHADING_RENDERED')
         col = ba.column(align=True)
-        col.operator("kn5.bake_car_ao", text="Bake Car Body AO", icon='RENDER_STILL')
         col.operator("kn5.sync_car_skins", text="Sync Textures to Skins", icon='FILE_REFRESH')
-        col.operator("kn5.create_clean_paint", text="Create Clean Paint", icon='COLOR')
+        row_p = col.row(align=True)
+        row_p.operator("kn5.bake_car_ao", text="Bake Car Body AO", icon='RENDER_STILL')
+        row_p.operator("kn5.create_clean_paint", text="Create Clean Paint", icon='COLOR')
 
         bl = layout.box()
-        bl.label(text="💡 Lights (lights.ini)", icon='LIGHT_SUN')
+        bl.label(text="💡 Lights Setup (lights.ini)", icon='LIGHT_SUN')
         col = bl.column(align=True)
-        col.operator("kn5.detect_light_meshes", text="Auto-Detect Light Meshes", icon='AUTO')
-        col.operator("kn5.add_light_entry", text="Add Active Mesh as Light", icon='ADD')
+        row_l = col.row(align=True)
+        row_l.operator("kn5.detect_light_meshes", text="Detect Lights (light_)", icon='AUTO')
+        row_l.operator("kn5.add_light_entry", text="Add Active Mesh", icon='ADD')
 
         lights_props = getattr(context.scene, "kn5_lights", None)
         if lights_props and len(lights_props.entries) > 0:
@@ -246,19 +283,23 @@ class KN5_PT_Step2Materials(bpy.types.Panel):
                 detail.prop(entry, "light_type", text="Type")
                 detail.prop(entry, "color", text="Color")
                 detail.prop(entry, "off_color", text="Off Color")
+                if entry.light_type in ('TURN', 'HEADLIGHT'):
+                    r_flags = detail.row()
+                    r_flags.prop(entry, "pitline", text="Pitline")
+                    r_flags.prop(entry, "special", text="Special")
 
         row = bl.row(align=True)
-        row.operator("kn5.import_lights_ini", text="Import", icon='IMPORT')
-        row.operator("kn5.export_lights_ini", text="Export", icon='EXPORT')
+        row.operator("kn5.import_lights_ini", text="Import lights.ini", icon='IMPORT')
+        row.operator("kn5.export_lights_ini", text="Export lights.ini", icon='EXPORT')
 
 
 # ---------------------------------------------------------------------------
-# STEP 3 — Export & data sync (physics, cameras, AI, animation)
+# STEP 3 — Export & data sync (physics, colliders, cameras, components)
 # ---------------------------------------------------------------------------
 
 class KN5_PT_Step3Export(bpy.types.Panel):
-    """Step 3: car physics sync, cameras and animation helpers."""
-    bl_label = "🚀 3 — Car Export & Data Sync"
+    """Step 3: car physics sync, colliders, cameras, and dedicated component exporters."""
+    bl_label = "🚀 3 — Physics, Cameras & Components"
     bl_idname = "KN5_PT_Step3Export"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -268,46 +309,73 @@ class KN5_PT_Step3Export(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
 
+        # 3A. Physics & Validation
         bp = layout.box()
-        bp.label(text="⚙️ Physics & Engine Data", icon='MOD_PHYSICS')
+        bp.label(text="⚙️ Physics & Car Data", icon='MOD_PHYSICS')
         col = bp.column(align=True)
         col.operator("kn5.sync_model_to_physics_ini", text="Sync Model → Physics INIs", icon='FILE_REFRESH')
-        col.operator("kn5.align_wheels_physics", text="Check Wheels vs INI", icon='SNAP_VERTEX')
-        col.operator("kn5.generate_power_graph", text="Generate Power Graph", icon='IPO_BEZIER')
-        col.operator("kn5.export_driver_knh", text="Export driver_base_pos.knh", icon='EXPORT')
-        col.operator("kn5.validate_car_for_ac", text="Validate Car Folder for AC", icon='CHECKMARK')
+        r_sync1 = col.row(align=True)
+        r_sync1.operator("kn5.sync_blurred_objects_ini", text="Sync Rim Blur (INI)", icon='FILE_REFRESH')
+        r_sync1.operator("kn5.sync_brakes_ini", text="Sync Brakes (INI)", icon='MOD_DISPLACE')
+        r_sync2 = col.row(align=True)
+        r_sync2.operator("kn5.sync_mirrors_ini", text="Sync Mirrors (INI)", icon='CAMERA_DATA')
+        r_sync2.operator("kn5.sync_damage_ini", text="Sync Damage (INI)", icon='MOD_EXPLODE')
+        col.operator("kn5.sync_instruments_ini", text="Sync Analog Gauges (instruments.ini)", icon='IPO_BEZIER')
+        row_phy = col.row(align=True)
+        row_phy.operator("kn5.align_wheels_physics", text="Check Wheels vs INI", icon='SNAP_VERTEX')
+        row_phy.operator("kn5.generate_power_graph", text="Power Graph", icon='IPO_BEZIER')
+        col.operator("kn5.validate_car_for_ac", text="Validate Full Car Folder for AC", icon='CHECKMARK')
 
+        # 3B. Collider (canonical single place!)
+        bc_box = layout.box()
+        bc_box.label(text="🛡️ Car Collider", icon='PHYSICS')
+        row_col = bc_box.row(align=True)
+        row_col.operator("kn5.create_auto_collider", text="Generate Collider Mesh", icon='MOD_PHYSICS')
+        row_col.operator("kn5.export_collider", text="Export collider.kn5", icon='EXPORT')
+
+        # 3C. Cameras (canonical single place!)
         bc = layout.box()
-        bc.label(text="🎥 Cameras", icon='CAMERA_DATA')
+        bc.label(text="🎥 Vehicle Cameras & Viewpoints", icon='CAMERA_DATA')
         col = bc.column(align=True)
-        col.operator("kn5.sync_cameras_to_ini", text="Sync Cameras → INI", icon='FILE_REFRESH')
-        row = col.row(align=True)
-        row.operator("kn5.import_car_cameras", text="Import", icon='IMPORT')
-        row.operator("kn5.export_car_cameras", text="Export", icon='EXPORT')
-        grid = bc.grid_flow(columns=2, align=True)
-        for text, ctype in [("Cockpit", "DRIVEREYES"), ("Bonnet", "BONNET"),
-                            ("Bumper", "BUMPER"), ("Chase", "CHASE")]:
+        row_cam_ops = col.row(align=True)
+        row_cam_ops.operator("kn5.setup_car_cameras", text="Setup Camera Rig", icon='CAMERA_DATA')
+        row_cam_ops.operator("kn5.sync_cameras_to_ini", text="Sync Cameras → INI", icon='FILE_REFRESH')
+        bc.label(text="Tip: Move/rotate cameras in viewport — auto-syncs on Export!", icon='INFO')
+
+        bc.label(text="Switch Viewpoint in Viewport:")
+        grid = bc.grid_flow(columns=3, align=True)
+        for text, ctype in [
+            ("Cockpit", "DRIVEREYES"),
+            ("Dash", "DASH"),
+            ("Bonnet", "BONNET"),
+            ("Bumper", "BUMPER"),
+            ("Chase", "CHASE"),
+        ]:
             op = grid.operator("kn5.switch_active_camera", text=text, icon='VIEW_CAMERA')
             op.camera_type = ctype
 
-        bt = layout.box()
-        bt.label(text="🛣️ Track Data: AI / Spline / INI", icon='CURVE_DATA')
-        row = bt.row(align=True)
-        row.operator("import_scene.ac_ai", text="Import .AI", icon='IMPORT')
-        row.operator("export_scene.ac_ai", text="Export .AI", icon='EXPORT')
-        row = bt.row(align=True)
-        row.operator("import_scene.ac_csv", text="Import .CSV", icon='IMPORT')
-        row.operator("export_scene.ac_csv", text="Export .CSV", icon='EXPORT')
-        row = bt.row(align=True)
-        row.operator("import_scene.ac_ini", text="Import .INI", icon='IMPORT')
-        row.operator("export_scene.ac_ini", text="Export .INI", icon='EXPORT')
-        bt.operator("import_scene.ac_fbx_ini", text="Apply .fbx.ini Settings", icon='COLOR')
+        row_ini = bc.row(align=True)
+        row_ini.operator("kn5.import_car_cameras", text="Import Cameras", icon='IMPORT')
+        row_ini.operator("kn5.export_car_cameras", text="Export Cameras", icon='EXPORT')
 
+        # 3D. Auxiliary Exporters & Extras
+        bx = layout.box()
+        bx.label(text="📦 Additional Components & CSP", icon='EXPORT')
+        col_x = bx.column(align=True)
+        r_csp = col_x.row(align=True)
+        r_csp.operator("kn5.sync_exhaust_flames_csp", text="Exhaust Flames (CSP)", icon='LIGHT_SUN')
+        r_csp.operator("kn5.sync_wipers_csp", text="Wiper Trace (CSP)", icon='MOD_OCEAN')
+        r_lod = col_x.row(align=True)
+        r_lod.operator("kn5.export_driver_knh", text="driver_base_pos.knh", icon='ARMATURE_DATA')
+        r_lod.operator("kn5.export_lod", text="LOD Models (B/C/D)", icon='ARROW_LEFTRIGHT')
+        col_x.operator("kn5.generate_csp_config", text="Generate CSP Config (ext_config.ini)", icon='SCRIPT')
+
+        # 3E. Animation
         ba = layout.box()
-        ba.label(text="🎬 Animation (via ksEditor)", icon='ANIM')
-        ba.label(text="Cursor = hinge, then FBX → .ksanim.")
-        ba.operator("kn5.create_part_animation", text="Create Animation Pivot", icon='EMPTY_AXIS')
-        ba.operator("kn5.export_animation_fbx", text="Export FBX for ksEditor", icon='EXPORT')
+        ba.label(text="🎬 Animation (ksEditor FBX)", icon='ANIM')
+        row_a = ba.row(align=True)
+        row_a.operator("kn5.create_part_animation", text="Animation Pivot", icon='EMPTY_AXIS')
+        row_a.operator("kn5.export_animation_fbx", text="Export FBX", icon='EXPORT')
 
 
 # ---------------------------------------------------------------------------
