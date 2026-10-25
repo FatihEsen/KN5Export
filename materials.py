@@ -56,6 +56,8 @@ def clean_texture_name(name: str, force_dds: bool = False) -> str:
     if not name:
         return ""
     name = os.path.basename(name.replace("\\", "/")).strip()
+    while name.startswith(("/", "\\")):
+        name = name[1:].strip()
     # Strip Blender duplicate suffix e.g. .001, .002 (either at end or before extension)
     name = re.sub(r'\.\d{3,}(?=\.[a-zA-Z0-9]+$|$)', '', name)
     while name.lower().endswith(".dds.dds"):
@@ -178,21 +180,41 @@ def _connected_texture_image(material: bpy.types.Material, slot_name: str,
     image_nodes = [node for node in material.node_tree.nodes
                    if node.type == 'TEX_IMAGE' and node.image]
     wanted = _texture_basename(preferred_filename)
-    for node in image_nodes:
-        names = {_texture_basename(node.image.name),
-                 _texture_basename(node.image.filepath)}
-        if wanted and wanted in names:
-            return node.image
+    if wanted:
+        for node in image_nodes:
+            names = {_texture_basename(node.image.name),
+                     _texture_basename(node.image.filepath)}
+            if wanted in names:
+                return node.image
 
-    for node in image_nodes:
-        for output in node.outputs:
-            for link in output.links:
-                if (slot_name == 'txDiffuse'
-                        and link.to_node.type == 'BSDF_PRINCIPLED'
-                        and link.to_socket.name == 'Base Color'):
-                    return node.image
-                if slot_name == 'txNormal' and link.to_node.type == 'NORMAL_MAP':
-                    return node.image
+    def _find_image_input(socket):
+        if not socket or not socket.is_linked:
+            return None
+        for link in socket.links:
+            from_node = link.from_node
+            if from_node.type == 'TEX_IMAGE' and from_node.image:
+                return from_node.image
+            # Trace through Normal Map, Bump, Color Ramp, Mapping, etc.
+            if from_node.type in ('NORMAL_MAP', 'BUMP', 'VALTORGB', 'MAPPING', 'RGBTOBW', 'MIX', 'MIX_RGB'):
+                for inp in from_node.inputs:
+                    if inp.is_linked:
+                        img = _find_image_input(inp)
+                        if img:
+                            return img
+        return None
+
+    for node in material.node_tree.nodes:
+        if node.type == 'BSDF_PRINCIPLED':
+            if slot_name == 'txDiffuse':
+                base_color_sock = node.inputs.get('Base Color')
+                img = _find_image_input(base_color_sock)
+                if img:
+                    return img
+            elif slot_name == 'txNormal':
+                normal_sock = node.inputs.get('Normal')
+                img = _find_image_input(normal_sock)
+                if img:
+                    return img
 
     if slot_name == 'txDiffuse' and len(image_nodes) == 1:
         return image_nodes[0].image
@@ -203,16 +225,29 @@ def find_texture_image(material: bpy.types.Material, slot_name: str,
                        preferred_filename: str = "", search_disk: bool = False):
     """Resolve a texture slot from its Blender image, nodes, or nearby texture files."""
     assigned_image = None
+    override_specified = False
     ac = getattr(material, "assettoCorsa", None)
     if ac:
         for slot in ac.texture_slots:
             if slot.slot_name == slot_name:
-                if slot.image:
+                if slot.override_filename.strip():
+                    override_specified = True
+                    if not preferred_filename:
+                        preferred_filename = slot.override_filename.strip()
+                elif slot.image:
                     assigned_image = slot.image
-                    if not search_disk or _image_is_available(slot.image):
-                        return slot.image
-                if not preferred_filename:
+                if not preferred_filename and not override_specified:
                     preferred_filename = slot.effective_filename
+
+    # If the user connected a texture node in Shader Editor and didn't set a hard override,
+    # the connected node is the active visual selection that should take priority:
+    if not override_specified:
+        connected = _connected_texture_image(material, slot_name, preferred_filename)
+        if connected and (not search_disk or _image_is_available(connected)):
+            return connected
+
+    if assigned_image and (not search_disk or _image_is_available(assigned_image)):
+        return assigned_image
 
     wanted = _texture_basename(preferred_filename)
     matching_images = []
@@ -364,7 +399,7 @@ def sync_material_nodes(mat: bpy.types.Material):
         ac.blend_mode == "1"
         or "Alpha" in shader_name
         or "Windscreen" in shader_name
-        or preset_key in ("GLASS_CLEAR", "WINDSCREEN", "LIGHT_EMISSIVE_GL")
+        or preset_key in ("GLASS_CLEAR", "WINDSCREEN", "LIGHT_EMISSIVE_GL", "STICKER_DECAL")
     )
     is_cutout = ac.blend_mode == "2" or ac.alpha_tested or "AT" in shader_name
 
@@ -420,6 +455,14 @@ def sync_material_nodes(mat: bpy.types.Material):
         if "Base Color" in bsdf.inputs:
             bsdf.inputs["Base Color"].default_value = (0.95, 0.95, 0.95, 1.0)
 
+    elif preset_key == "RIM_ALLOY":
+        if "Metallic" in bsdf.inputs:
+            bsdf.inputs["Metallic"].default_value = 0.85
+        if "Roughness" in bsdf.inputs:
+            bsdf.inputs["Roughness"].default_value = 0.28
+        if "Base Color" in bsdf.inputs and not any(link.to_socket == bsdf.inputs["Base Color"] for link in links):
+            bsdf.inputs["Base Color"].default_value = (0.78, 0.78, 0.80, 1.0)
+
     elif preset_key == "CAR_PAINT":
         if "Metallic" in bsdf.inputs:
             bsdf.inputs["Metallic"].default_value = 0.15
@@ -449,6 +492,12 @@ def sync_material_nodes(mat: bpy.types.Material):
             bsdf.inputs["Metallic"].default_value = 0.0
         if "Roughness" in bsdf.inputs:
             bsdf.inputs["Roughness"].default_value = 0.70
+
+    elif preset_key in ("STICKER_DECAL", "STICKER_CUTOUT"):
+        if "Metallic" in bsdf.inputs:
+            bsdf.inputs["Metallic"].default_value = 0.0
+        if "Roughness" in bsdf.inputs:
+            bsdf.inputs["Roughness"].default_value = 0.35
 
     else:
         # Standard specular calculation
@@ -868,21 +917,29 @@ class KN5_OT_SetupGlossyPaintChrome(bpy.types.Operator):
 
     def execute(self, context):
         paint_keywords = {"body", "paint", "carpaint", "chassis", "carroceria", "pintura", "ext_body"}
-        chrome_keywords = {"chrome", "krom", "cromo", "badge", "exhaust", "emblem", "logo", "grille_chrome", "mirror_chrome", "trim"}
+        chrome_keywords = {"chrome", "krom", "cromo", "badge", "exhaust", "emblem", "grille_chrome", "mirror_chrome", "trim"}
+        rim_keywords = {"rim", "jant", "cerch", "llanta", "alloy"}
+        sticker_keywords = {"sticker", "decal", "seeklogo", "sponsor", "etiket"}
 
         updated_paint = []
         updated_chrome = []
+        updated_rims = []
 
         for mat in bpy.data.materials:
             name_low = mat.name.lower()
-            if any(k in name_low for k in chrome_keywords):
+            if any(k in name_low for k in sticker_keywords):
+                continue
+            elif any(k in name_low for k in rim_keywords):
+                apply_preset_to_material(mat, "RIM_ALLOY", sync_nodes=True)
+                updated_rims.append(mat.name)
+            elif any(k in name_low for k in chrome_keywords):
                 apply_preset_to_material(mat, "CHROME", sync_nodes=True)
                 updated_chrome.append(mat.name)
             elif any(k in name_low for k in paint_keywords):
                 apply_preset_to_material(mat, "CAR_PAINT", sync_nodes=True)
                 updated_paint.append(mat.name)
 
-        msg = f"Applied glossy presets to {len(updated_paint)} paint material(s) and {len(updated_chrome)} chrome material(s)."
+        msg = f"Applied presets to {len(updated_paint)} paint, {len(updated_chrome)} chrome, and {len(updated_rims)} rim material(s)."
         self.report({'INFO'}, msg)
         return {'FINISHED'}
 

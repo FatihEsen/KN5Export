@@ -316,8 +316,9 @@ def rgba_pixels_to_bgra_dds(pixels, width: int, height: int, fallback_alpha: flo
     num_pixels = width * height
     pixel_data = bytearray(num_pixels * 4)
 
-    # Check if image has non-zero alpha
-    has_valid_alpha = any(pixels[i * 4 + 3] > 0.01 for i in range(min(num_pixels, 1000)))
+    # Check if image has non-zero alpha by sampling across the whole image with stride
+    step = max(1, num_pixels // 2000)
+    has_valid_alpha = any(pixels[i * 4 + 3] > 0.01 for i in range(0, num_pixels, step))
 
     # Note: Blender pixels are stored bottom-to-top (row 0 is bottom).
     # DirectX DDS expects top-to-bottom! We flip rows during conversion.

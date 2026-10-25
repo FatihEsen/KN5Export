@@ -32,7 +32,6 @@ try:
     )
     from .dds import (
         is_dds_bytes,
-        image_to_bgra_dds,
         rgba_pixels_to_bgra_dds,
         build_dds_header_uncompressed_bgra,
         create_flat_normal_map_dds,
@@ -58,7 +57,6 @@ except (ImportError, ValueError):
     )
     from dds import (
         is_dds_bytes,
-        image_to_bgra_dds,
         rgba_pixels_to_bgra_dds,
         build_dds_header_uncompressed_bgra,
         create_flat_normal_map_dds,
@@ -67,6 +65,14 @@ except (ImportError, ValueError):
     )
     from materials import audit_texture_bindings, find_texture_image, clean_texture_name
     from tools import sync_textures_to_car_skins
+
+try:
+    from .validation import validate_car as _validate_car_for_export
+except (ImportError, ValueError):
+    try:
+        from validation import validate_car as _validate_car_for_export
+    except (ImportError, ValueError):
+        _validate_car_for_export = None
 
 
 def convert_vector3(v: mathutils.Vector) -> Tuple[float, float, float]:
@@ -176,7 +182,18 @@ class KN5Exporter:
             self._prepare_wheel_hierarchy(target_objects)
 
         # 5. Build scene graph hierarchy
-        car_name = os.path.splitext(os.path.basename(self.filepath))[0]
+        out_base = os.path.splitext(os.path.basename(self.filepath))[0]
+        blend_path = bpy.data.filepath
+        blend_base = os.path.splitext(os.path.basename(blend_path))[0] if blend_path else ""
+        # AC/CM require the KN5 root node to match the CAR name (i.e. the .blend
+        # name), NOT a temp output filename: a mismatched root makes the car
+        # "damaged" ("LODs list is missing") in-game. Prefer the .blend name.
+        car_name = blend_base or out_base
+        if out_base != car_name:
+            self.warnings.append(
+                f"Output filename '{out_base}.kn5' differs from car name '{car_name}' "
+                f"(from .blend). Root node set to '{car_name}'. Rename the exported "
+                f"file to '{car_name}.kn5' after export.")
         root_node = KN5Node(name=car_name, node_type=NODE_TYPE_DUMMY)
         root_node.transform = identity_matrix16()
 
@@ -213,6 +230,19 @@ class KN5Exporter:
                 root_node.add_child(child_node)
 
         model.root_node = root_node
+
+        # 6. Car-folder cross validation (non-blocking): dangling INI refs,
+        #    missing data/lods.ini, wheel asymmetry, tyre-size drift, ...
+        if _validate_car_for_export is not None:
+            try:
+                car_issues, car_warnings = _validate_car_for_export(self.context)
+                for s in car_issues:
+                    self.warnings.append("AC-CHECK ISSUE: " + s)
+                for s in car_warnings:
+                    self.warnings.append("AC-CHECK: " + s)
+            except Exception as exc:
+                self.warnings.append(f"AC-CHECK could not run: {exc}")
+
         return model
 
     def _prepare_wheel_hierarchy(self, target_objects: List[bpy.types.Object]):
@@ -351,17 +381,50 @@ class KN5Exporter:
                     self.warnings.append(f"Auto-parented '{obj.name}' under '{dummy.name}' for KN5 export.")
 
     def _get_target_objects(self) -> List[bpy.types.Object]:
+        if "custom_objects" in self.options and self.options["custom_objects"] is not None:
+            objs = [o for o in self.options["custom_objects"] if not o.name.startswith("__")]
+            if not objs:
+                raise ValueError("No objects provided in custom_objects list!")
+            return objs
         if "target_objects" in self.options and self.options["target_objects"] is not None:
             return [o for o in self.options["target_objects"] if not o.name.startswith("__")]
         if self.options.get("target_collection"):
             col = self.options["target_collection"]
             return [o for o in col.all_objects if not o.name.startswith("__")]
+
         if self.options.get("selection_only", False):
             selected = [o for o in self.context.selected_objects if not o.name.startswith("__")]
             if not selected:
                 raise ValueError("No objects selected to export!")
             return selected
-        return [o for o in self.context.scene.objects if not o.name.startswith("__")]
+
+        all_objs = [o for o in self.context.scene.objects if not o.name.startswith("__")]
+
+        # Filter out collider and lower LODs if requested (standard for main car export)
+        filtered = []
+        exclude_col = self.options.get("exclude_collider", False)
+        exclude_lods = self.options.get("exclude_lods", False)
+
+        for o in all_objs:
+            up = o.name.upper()
+            if exclude_col:
+                if up in ("COLLIDER", "GEO_COLLIDER") or up.startswith(("COLLIDER_", "COL_")):
+                    continue
+            if exclude_lods:
+                if any(tag in up for tag in ["_LOD_B", "_LODB", "_LOD_C", "_LODC", "_LOD_D", "_LODD"]):
+                    continue
+                # Also check parent collections
+                in_lod_coll = False
+                for coll in o.users_collection:
+                    c_up = coll.name.upper()
+                    if any(c_up.startswith(tag) or c_up.endswith(tag) for tag in ["LOD_B", "LOD_C", "LOD_D", "LODB", "LODC", "LODD"]):
+                        in_lod_coll = True
+                        break
+                if in_lod_coll:
+                    continue
+            filtered.append(o)
+
+        return filtered
 
     def _build_materials(self, objects: List[bpy.types.Object]):
         """Collects all unique materials used by target objects and prepares KN5Material records."""
@@ -392,10 +455,15 @@ class KN5Exporter:
             # A stale Image datablock can exist while its source file has disappeared.
             image = find_texture_image(
                 mat, slot.slot_name, tex_name, search_disk=True)
-            if not tex_name and image:
-                tex_name = image.name
             force_dds = (self.options.get("texture_mode", "EMBEDDED_DDS") == "EMBEDDED_DDS")
-            tex_name = clean_texture_name(tex_name, force_dds=force_dds)
+            if image and not slot.override_filename.strip():
+                # If an active image is found (e.g. from connected nodes) without an explicit user override, use its name
+                tex_name = clean_texture_name(image.name, force_dds=force_dds)
+            elif not tex_name and image:
+                tex_name = clean_texture_name(image.name, force_dds=force_dds)
+            else:
+                tex_name = clean_texture_name(tex_name, force_dds=force_dds)
+
             if tex_name:
                 kn5_mat.add_texture_mapping(slot.slot_name, tex_name)
                 if image or self.options.get("texture_mode", "EMBEDDED_DDS") == "EXTERNAL":
@@ -451,6 +519,16 @@ class KN5Exporter:
 
                 for slot in ac.texture_slots:
                     add_texture_binding(slot)
+
+        # Collision meshes in Assetto Corsa require shader "GL", 0 properties, and 0 textures
+        if kn5_mat.shader == "GL" or self.options.get("is_collider"):
+            kn5_mat.shader = "GL"
+            kn5_mat.blend_mode = 0
+            kn5_mat.alpha_tested = False
+            kn5_mat.depth_mode = 0
+            kn5_mat.properties.clear()
+            kn5_mat.texture_mappings.clear()
+            return kn5_mat
 
         # Determine transparency and shader requirements
         is_transparent = (
@@ -537,6 +615,19 @@ class KN5Exporter:
                     if "default_mask.dds" not in self.texture_map:
                         self.texture_map["default_mask.dds"] = create_solid_color_dds(255, 255, 255, 255, 4, 4)
 
+        # Ensure normal map is mapped and shader supports it if a normal map is present
+        existing_slots = [t[0] for t in kn5_mat.texture_mappings]
+        if "txNormal" not in existing_slots and kn5_mat.shader not in ("GL", "ksWindscreen"):
+            connected_normal = find_texture_image(mat, "txNormal", search_disk=True) if (mat.use_nodes and mat.node_tree) else None
+            if connected_normal:
+                norm_name = clean_texture_name(connected_normal.name, force_dds=True)
+                kn5_mat.add_texture_mapping("txNormal", norm_name)
+                self.texture_map[norm_name] = connected_normal
+                existing_slots.append("txNormal")
+
+        if "txNormal" in existing_slots and kn5_mat.shader == "ksPerPixel":
+            kn5_mat.shader = "ksPerPixelNM"
+
         return kn5_mat
 
     def _process_textures(self) -> List[KN5Texture]:
@@ -584,7 +675,8 @@ class KN5Exporter:
         # 3. Convert image pixels directly to 32-bit BGRA DDS
         if hasattr(image, "size") and image.size[0] > 0 and image.size[1] > 0:
             try:
-                return image_to_bgra_dds(image, fallback_alpha=0.35)
+                pixels = list(image.pixels)
+                return rgba_pixels_to_bgra_dds(pixels, image.size[0], image.size[1], fallback_alpha=0.35)
             except Exception as e:
                 self.warnings.append(f"Failed to convert image '{image.name}' to DDS: {e}")
 
@@ -652,6 +744,20 @@ class KN5Exporter:
             return dummy
 
         elif obj.type == 'MESH':
+            is_col = self.options.get("is_collider", False)
+            if is_col:
+                # Assetto Corsa physics engine evaluates collider.kn5 meshes directly in world space
+                # and ignores node transforms. Therefore, collider vertices MUST be baked into absolute
+                # world coordinates with Identity node transforms, regardless of object origin in Blender.
+                submeshes = self._process_mesh_geometry(obj, world_matrix=obj.matrix_world)
+                parent_dummy = KN5Node(name=clean_name, node_type=NODE_TYPE_DUMMY)
+                parent_dummy.transform = convert_matrix(mathutils.Matrix.Identity(4))
+                for idx, sm in enumerate(submeshes):
+                    sm_name = f"{clean_name}_SUB{idx}" if len(submeshes) > 1 else clean_name
+                    mesh_node = self._create_kn5_mesh_node(obj, sm_name, sm)
+                    parent_dummy.add_child(mesh_node)
+                return parent_dummy
+
             loc, rot, scale = local_mat.decompose()
             has_non_unit_scale = any(abs(s - 1.0) > 1e-4 for s in scale)
             has_transform = (loc.length_squared > 1e-6) or (rot.angle > 1e-4) or has_non_unit_scale
@@ -698,7 +804,12 @@ class KN5Exporter:
         mesh.calculate_bounding_sphere()
 
         ac = getattr(obj, "assettoCorsa", None)
-        if ac:
+        if self.options.get("is_collider"):
+            mesh.cast_shadows = True
+            mesh.visible = True
+            mesh.transparent = False
+            mesh.renderable = True
+        elif ac:
             mesh.cast_shadows = ac.cast_shadows
             mesh.visible = ac.visible
             mesh.transparent = ac.transparent
@@ -719,7 +830,10 @@ class KN5Exporter:
         name_upper = obj.name.upper()
         is_opaque_wheel_or_body = any(name_upper.startswith(p) for p in ("RIM_", "TYRE_", "TIRE_", "WHEEL_", "DISC_", "CALIPER_", "BODY", "CHASSIS"))
 
-        if is_opaque_wheel_or_body:
+        if self.options.get("is_collider"):
+            mesh.transparent = False
+            mesh.cast_shadows = True
+        elif is_opaque_wheel_or_body:
             mesh.transparent = False
             mesh.cast_shadows = True
         elif len(obj.material_slots) > 1:
@@ -734,7 +848,7 @@ class KN5Exporter:
         self.total_meshes += 1
         return mesh
 
-    def _process_mesh_geometry(self, obj: bpy.types.Object, scale_vec: Optional[mathutils.Vector] = None) -> List[SubmeshData]:
+    def _process_mesh_geometry(self, obj: bpy.types.Object, scale_vec: Optional[mathutils.Vector] = None, world_matrix: Optional[mathutils.Matrix] = None) -> List[SubmeshData]:
         """Triangulates, calculates tangents, transforms coordinates, and splits by material."""
         apply_modifiers = self.options.get("apply_modifiers", True)
 
@@ -743,12 +857,14 @@ class KN5Exporter:
             depsgraph = self.context.evaluated_depsgraph_get()
             eval_obj = obj.evaluated_get(depsgraph)
             mesh = eval_obj.to_mesh()
+            mesh_owner = eval_obj
         else:
             mesh = obj.to_mesh()
+            mesh_owner = obj
 
         if not mesh or not mesh.polygons:
             if mesh:
-                obj.to_mesh_clear()
+                mesh_owner.to_mesh_clear()
             return []
 
         # Triangulate via bmesh
@@ -757,13 +873,6 @@ class KN5Exporter:
         bmesh.ops.triangulate(bm, faces=bm.faces[:])
         bm.to_mesh(mesh)
         bm.free()
-
-        # Ensure custom split normals are evaluated (Blender <= 4.0 backwards compatibility)
-        if hasattr(mesh, "calc_normals_split"):
-            try:
-                mesh.calc_normals_split()
-            except Exception:
-                pass
 
         # Ensure tangents
         mesh.calc_loop_triangles()
@@ -789,10 +898,17 @@ class KN5Exporter:
 
         submeshes: List[SubmeshData] = []
 
-        # Prepare scale vectors if non-unit scale needs baking
+        # Prepare transformation matrix / scale vectors
+        has_world_mat = world_matrix is not None
         has_scale = scale_vec is not None
         is_reflected = False
-        if has_scale:
+
+        if has_world_mat:
+            det = world_matrix.determinant()
+            is_reflected = (det < 0.0)
+            norm_mat = world_matrix.to_3x3().inverted().transposed()
+            tan_mat = world_matrix.to_3x3()
+        elif has_scale:
             det = scale_vec.x * scale_vec.y * scale_vec.z
             is_reflected = (det < 0.0)
             inv_scale = mathutils.Vector((
@@ -824,11 +940,13 @@ class KN5Exporter:
                     loop = mesh_loops[loop_idx]
                     raw_pos = mesh_verts[loop.vertex_index].co
                     raw_norm = loop.normal
-                    if raw_norm.length_squared < 1e-6:
-                        raw_norm = mesh_verts[loop.vertex_index].normal
                     raw_tangent = getattr(loop, "tangent", mathutils.Vector((1.0, 0.0, 0.0)))
 
-                    if has_scale:
+                    if has_world_mat:
+                        raw_pos = world_matrix @ raw_pos
+                        raw_norm = (norm_mat @ raw_norm).normalized()
+                        raw_tangent = (tan_mat @ raw_tangent).normalized()
+                    elif has_scale:
                         raw_pos = mathutils.Vector((
                             raw_pos.x * scale_vec.x,
                             raw_pos.y * scale_vec.y,
@@ -884,7 +1002,7 @@ class KN5Exporter:
 
                 submeshes.append(current_sm)
 
-        obj.to_mesh_clear()
+        mesh_owner.to_mesh_clear()
         return submeshes
 
 
@@ -939,9 +1057,27 @@ class ExportKN5(bpy.types.Operator, ExportHelper):
         default=True
     )
 
+    exclude_collider: BoolProperty(
+        name="Exclude Collider",
+        description="Exclude collision mesh (COLLIDER) from main car model",
+        default=True
+    )
+
+    exclude_lods: BoolProperty(
+        name="Exclude Lower LODs",
+        description="Exclude LOD_B, LOD_C, LOD_D collections and objects from main car model",
+        default=True
+    )
+
     sync_skins: BoolProperty(
         name="Auto-Sync Skins",
-        description="Automatically copies diffuse/AO textures into all car skin subfolders after export",
+        description="Automatically copy updated textures to all car skin folders in skins/*/",
+        default=True
+    )
+
+    sync_mesh_names: BoolProperty(
+        name="Sync Object & Mesh Names",
+        description="Synchronize obj.data.name with obj.name, and auto-align damage bumper/hood names to data/damage.ini",
         default=True
     )
 
@@ -952,17 +1088,56 @@ class ExportKN5(bpy.types.Operator, ExportHelper):
         box.prop(self, "version")
         box.prop(self, "texture_mode")
         box.prop(self, "selection_only")
+        box.prop(self, "exclude_collider")
+        box.prop(self, "exclude_lods")
         box.prop(self, "apply_modifiers")
         box.prop(self, "auto_detect_materials")
         box.prop(self, "auto_fix_wheels")
+        box.prop(self, "sync_mesh_names")
         box.prop(self, "sync_skins")
 
     def execute(self, context):
         t0 = time.time()
+
+        # Synchronize object & mesh names and auto-align damage meshes if enabled
+        if self.sync_mesh_names:
+            try:
+                car_dir = os.path.dirname(os.path.abspath(self.filepath)) if self.filepath else None
+                if car_dir and os.path.isdir(os.path.join(car_dir, "data")):
+                    dmg_ini = os.path.join(car_dir, "data", "damage.ini")
+                    if os.path.isfile(dmg_ini):
+                        with open(dmg_ini, 'r', encoding='utf-8', errors='ignore') as fh:
+                            for line in fh:
+                                line = line.split(';', 1)[0].split('#', 1)[0]
+                                m = re.match(r'\s*NAME\s*=\s*(.+?)\s*$', line)
+                                if m:
+                                    for dmg_n in m.group(1).split(','):
+                                        dmg_n = dmg_n.strip()
+                                        if not dmg_n:
+                                            continue
+                                        norm_dmg = dmg_n.lower().replace("_", "")
+                                        for obj in context.scene.objects:
+                                            if obj.type == 'MESH':
+                                                if obj.name != dmg_n and obj.name.lower().replace("_", "") == norm_dmg:
+                                                    old_name = obj.name
+                                                    obj.name = dmg_n
+                                                    if obj.data:
+                                                        obj.data.name = dmg_n
+                                                    print(f"[KN5 Studio] Aligned damage mesh '{old_name}' -> '{dmg_n}'")
+
+                for obj in context.scene.objects:
+                    if obj.type == 'MESH' and obj.data:
+                        if obj.data.name != obj.name:
+                            obj.data.name = obj.name
+            except Exception as e:
+                print(f"[KN5 Studio] Mesh name sync note: {e}")
+
         options = {
             "version": int(self.version),
             "texture_mode": self.texture_mode,
             "selection_only": self.selection_only,
+            "exclude_collider": self.exclude_collider,
+            "exclude_lods": self.exclude_lods,
             "apply_modifiers": self.apply_modifiers,
             "auto_detect_materials": self.auto_detect_materials,
             "auto_fix_wheels": self.auto_fix_wheels,
@@ -983,6 +1158,13 @@ class ExportKN5(bpy.types.Operator, ExportHelper):
                         exporter.warnings.append(f"Auto-synced textures to {len(skins)} skin folder(s).")
                 except Exception as e:
                     print(f"Skin auto-sync note: {e}")
+
+            # Auto-sync cameras to car.ini and dash_cam.ini if cameras exist in scene
+            try:
+                if any(o.name.startswith("AC_CAM_") for o in context.scene.objects):
+                    bpy.ops.kn5.sync_cameras_to_ini()
+            except Exception as e:
+                print(f"[KN5 Studio] Auto-sync cameras note: {e}")
 
             dt = time.time() - t0
             file_size_mb = os.path.getsize(self.filepath) / (1024 * 1024)
@@ -1149,14 +1331,210 @@ class KN5_OT_BatchExportLODs(bpy.types.Operator, ExportHelper):
         return {'FINISHED'}
 
 
+class KN5_OT_ExportCollider(bpy.types.Operator, ExportHelper):
+    """Export the collision mesh as collider.kn5 for physics collision in Assetto Corsa."""
+    bl_idname = "kn5.export_collider"
+    bl_label = "Export Collider (collider.kn5)"
+    bl_description = "Exports only the collision mesh as collider.kn5 (separated from visual car model)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    filename_ext = ".kn5"
+    filter_glob: StringProperty(default="*.kn5", options={'HIDDEN'})
+    filename: StringProperty(default="collider")
+
+    def invoke(self, context, event):
+        car_dir = None
+        try:
+            from .tools import find_car_directory
+            car_dir = find_car_directory(context)
+        except Exception:
+            try:
+                from tools import find_car_directory
+                car_dir = find_car_directory(context)
+            except Exception:
+                pass
+        if car_dir:
+            self.filepath = os.path.join(car_dir, "collider.kn5")
+        elif bpy.data.filepath:
+            self.filepath = os.path.join(os.path.dirname(bpy.data.filepath), "collider.kn5")
+        else:
+            self.filepath = "collider.kn5"
+        self.filename = "collider"
+        return ExportHelper.invoke(self, context, event)
+
+    def execute(self, context):
+        collider_objs = []
+        for obj in context.scene.objects:
+            if obj.type == 'MESH':
+                up = obj.name.upper()
+                if up in ("COLLIDER", "GEO_COLLIDER") or up.startswith(("COLLIDER_", "COL_")):
+                    collider_objs.append(obj)
+
+        if not collider_objs:
+            selected_meshes = [o for o in context.selected_objects if o.type == 'MESH']
+            if selected_meshes:
+                collider_objs = selected_meshes
+            else:
+                self.report({'ERROR'}, "No collider mesh found! Name your mesh 'COLLIDER' or select an active mesh.")
+                return {'CANCELLED'}
+
+        options = {
+            "version": 5,
+            "texture_mode": "NONE",
+            "selection_only": False,
+            "apply_modifiers": True,
+            "auto_detect_materials": False,
+            "auto_fix_wheels": False,
+            "is_collider": True,
+            "custom_objects": collider_objs,
+        }
+
+        try:
+            exporter = KN5Exporter(context, self.filepath, options)
+            model = exporter.export()
+            if model.root_node:
+                model.root_node.name = "FBX: collider.fbx"
+            model.to_file(self.filepath)
+
+            names = ", ".join(o.name for o in collider_objs)
+            self.report({'INFO'}, f"Exported collider.kn5 ({names}) → {self.filepath}")
+            return {'FINISHED'}
+        except Exception as e:
+            self.report({'ERROR'}, f"Collider Export Failed: {e}")
+            return {'CANCELLED'}
+
+
+class KN5_OT_ExportLOD(bpy.types.Operator, ExportHelper):
+    """Export a specific LOD (B, C, or D) model to <car_name>_lod_<level>.kn5."""
+    bl_idname = "kn5.export_lod"
+    bl_label = "Export LOD Model"
+    bl_description = "Exports a specific LOD level (B, C, or D) into its own separate KN5 file"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    filename_ext = ".kn5"
+    filter_glob: StringProperty(default="*.kn5", options={'HIDDEN'})
+
+    lod_level: EnumProperty(
+        name="LOD Level",
+        items=[
+            ('b', "LOD B (Medium Distance)", "Export LOD B model"),
+            ('c', "LOD C (Far Distance)", "Export LOD C model"),
+            ('d', "LOD D (Very Far / Shadow)", "Export LOD D model"),
+        ],
+        default='b'
+    )
+
+    source_mode: EnumProperty(
+        name="Source Mode",
+        items=[
+            ('AUTO', "Auto (Collection or Name)", "Detects from LOD_B/C/D collection or object name tags"),
+            ('SELECTED', "Selected Objects Only", "Exports currently selected objects as this LOD"),
+        ],
+        default='AUTO'
+    )
+
+    apply_modifiers: BoolProperty(
+        name="Apply Modifiers",
+        description="Apply modifiers to meshes during export",
+        default=True
+    )
+
+    def invoke(self, context, event):
+        car_dir = None
+        car_name = "car"
+        try:
+            from .tools import find_car_directory
+            car_dir = find_car_directory(context)
+        except Exception:
+            try:
+                from tools import find_car_directory
+                car_dir = find_car_directory(context)
+            except Exception:
+                pass
+
+        if bpy.data.filepath:
+            car_name = os.path.splitext(os.path.basename(bpy.data.filepath))[0]
+        elif car_dir:
+            car_name = os.path.basename(os.path.abspath(car_dir))
+
+        filename = f"{car_name}_lod_{self.lod_level}.kn5"
+        if car_dir:
+            self.filepath = os.path.join(car_dir, filename)
+        elif bpy.data.filepath:
+            self.filepath = os.path.join(os.path.dirname(bpy.data.filepath), filename)
+        else:
+            self.filepath = filename
+        return ExportHelper.invoke(self, context, event)
+
+    def execute(self, context):
+        tag = f"LOD_{self.lod_level.upper()}"
+        target_objs = []
+
+        if self.source_mode == 'SELECTED':
+            target_objs = [o for o in context.selected_objects if not o.name.startswith("__")]
+        else:
+            lod_coll = None
+            for coll in bpy.data.collections:
+                if coll.name.upper() == tag or coll.name.upper() == f"LOD{self.lod_level.upper()}":
+                    lod_coll = coll
+                    break
+
+            if lod_coll and lod_coll.objects:
+                target_objs = [o for o in lod_coll.all_objects if not o.name.startswith("__")]
+            else:
+                for o in context.scene.objects:
+                    if o.name.startswith("__"):
+                        continue
+                    up = o.name.upper()
+                    if f"_{tag}" in up or f"_LOD{self.lod_level.upper()}" in up or f".{self.lod_level}" in up:
+                        target_objs.append(o)
+
+            # Include wheel empties if any child is in target_objs
+            wheel_corners = ["WHEEL_LF", "WHEEL_RF", "WHEEL_LR", "WHEEL_RR"]
+            for wc in wheel_corners:
+                w_obj = context.scene.objects.get(wc)
+                if w_obj and w_obj not in target_objs:
+                    if any(c in target_objs for c in w_obj.children):
+                        target_objs.append(w_obj)
+
+        if not target_objs:
+            self.report({'ERROR'}, f"No objects found for {tag}! Create collection '{tag}', name meshes '_{tag}', or select objects.")
+            return {'CANCELLED'}
+
+        options = {
+            "version": 5,
+            "texture_mode": "EMBEDDED_DDS",
+            "selection_only": False,
+            "apply_modifiers": self.apply_modifiers,
+            "auto_detect_materials": True,
+            "auto_fix_wheels": True,
+            "custom_objects": target_objs,
+        }
+
+        try:
+            exporter = KN5Exporter(context, self.filepath, options)
+            model = exporter.export()
+            model.to_file(self.filepath)
+
+            self.report({'INFO'}, f"Exported {tag} ({len(target_objs)} objects) → {self.filepath}")
+            return {'FINISHED'}
+        except Exception as e:
+            self.report({'ERROR'}, f"{tag} Export Failed: {e}")
+            return {'CANCELLED'}
+
+
 def menu_func_export(self, context):
     self.layout.operator(ExportKN5.bl_idname, text="Assetto Corsa (.kn5)")
     self.layout.operator(KN5_OT_BatchExportLODs.bl_idname, text="Assetto Corsa Batch LODs (.kn5)")
+    self.layout.operator(KN5_OT_ExportCollider.bl_idname, text="Assetto Corsa Collider (.kn5)")
+    self.layout.operator(KN5_OT_ExportLOD.bl_idname, text="Assetto Corsa LOD (.kn5)")
 
 
 REGISTER_CLASSES = (
     ExportKN5,
     KN5_OT_BatchExportLODs,
+    KN5_OT_ExportCollider,
+    KN5_OT_ExportLOD,
 )
 
 
@@ -1176,4 +1554,3 @@ def unregister():
             bpy.utils.unregister_class(cls)
         except Exception:
             pass
-

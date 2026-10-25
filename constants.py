@@ -114,7 +114,7 @@ MATERIAL_PRESETS = {
         },
     },
     "CHROME": {
-        "label": "Chrome / Rim Alloy (Reflective)",
+        "label": "Chrome / Mirror (High Reflection)",
         "shader": "ksPerPixelReflection",
         "blend_mode": BLEND_OPAQUE,
         "alpha_tested": False,
@@ -128,6 +128,24 @@ MATERIAL_PRESETS = {
             "fresnelC": 0.65,
             "fresnelEXP": 1.8,
             "fresnelMaxLevel": 0.98,
+            "isAdditive": 0.0,
+        },
+    },
+    "RIM_ALLOY": {
+        "label": "Rim Alloy (Satin / Mat-Parlak)",
+        "shader": "ksPerPixelReflection",
+        "blend_mode": BLEND_OPAQUE,
+        "alpha_tested": False,
+        "depth_mode": DEPTH_NORMAL,
+        "slots": ["txDiffuse"],
+        "props": {
+            "ksAmbient": 0.25,
+            "ksDiffuse": 0.35,
+            "ksSpecular": 0.70,
+            "ksSpecularEXP": 75.0,
+            "fresnelC": 0.12,
+            "fresnelEXP": 2.5,
+            "fresnelMaxLevel": 0.38,
             "isAdditive": 0.0,
         },
     },
@@ -354,6 +372,37 @@ MATERIAL_PRESETS = {
             "isAdditive": 1.0,
         },
     },
+    "STICKER_DECAL": {
+        "label": "Sticker / Decal (Transparent Logo)",
+        "shader": "ksPerPixelAlpha",
+        "blend_mode": BLEND_ALPHA_BLEND,
+        "alpha_tested": False,
+        "depth_mode": DEPTH_NORMAL,
+        "slots": ["txDiffuse"],
+        "props": {
+            "ksAmbient": 0.35,
+            "ksDiffuse": 0.45,
+            "ksSpecular": 0.30,
+            "ksSpecularEXP": 50.0,
+            "fresnelC": 0.05,
+            "fresnelEXP": 4.5,
+            "fresnelMaxLevel": 0.40,
+        },
+    },
+    "STICKER_CUTOUT": {
+        "label": "Sticker / Badge (Alpha Cutout Hard Edge)",
+        "shader": "ksPerPixelAT",
+        "blend_mode": BLEND_OPAQUE,
+        "alpha_tested": True,
+        "depth_mode": DEPTH_NORMAL,
+        "slots": ["txDiffuse"],
+        "props": {
+            "ksAmbient": 0.35,
+            "ksDiffuse": 0.45,
+            "ksSpecular": 0.30,
+            "ksSpecularEXP": 50.0,
+        },
+    },
 }
 
 # Standard Track Objects and Prefixes
@@ -393,6 +442,8 @@ CAR_DUMMIES = [
 
 # Intelligent Material Name Patterns for Auto-Configuration
 MATERIAL_NAME_PATTERNS = [
+    # 0. Stickers, Decals, Badges, Logos, Emblems
+    (r"(?:sticker|decal|logo|badge|emblem|arma|etiket|seeklogo)", "STICKER_DECAL"),
     # 1. Windscreen / Windshield
     (r"(?:windscreen|windshield|wind_shield|on_cam|oncam)", "WINDSCREEN"),
     # 2. Glass / Transparent Windows / Headlight Outer Glass / Defroster
@@ -401,8 +452,10 @@ MATERIAL_NAME_PATTERNS = [
     (r"(?:bulb|bulbs|ampul|reflector|faro_interno)", "LIGHT_BULBS_OPAQUE"),
     # 4. Emissive / Dashboard Glow / Additive Warning Lights
     (r"(?:glow|emissive|isadditive|dial|dash_warning|gauge_glow|dash_light)", "LIGHT_EMISSIVE_GL"),
-    # 4. Chrome / Mirrors / Reflective Silver
+    # 4.1 Chrome / Mirrors / Reflective Silver
     (r"(?:chrome|krom|mirror|ayna|espejo|spiegel|silver_gloss)", "CHROME"),
+    # 4.2 Rims / Alloy Wheels (Satin / Semi-Gloss Metal)
+    (r"(?:rim|cerch|llanta|jant|alloy)", "RIM_ALLOY"),
     # 5. Carbon Fiber
     (r"(?:carbon|karbon)", "CARBON_FIBER"),
     # 6. Tyres / Tires / Rubber
@@ -453,13 +506,16 @@ def clean_texture_name(name: str, force_dds: bool = False) -> str:
     """
     Cleans up a texture filename:
     1. Removes any directory paths (returns basename only).
-    2. Strips Blender duplicate numeric suffixes (e.g. .001, .002).
-    3. Prevents duplicate extensions like .dds.dds.
-    4. If force_dds is True, ensures the extension is .dds.
+    2. Strips leading slash/backslash characters.
+    3. Strips Blender duplicate numeric suffixes (e.g. .001, .002).
+    4. Prevents duplicate extensions like .dds.dds.
+    5. If force_dds is True, ensures the extension is .dds.
     """
     if not name:
         return ""
     name = os.path.basename(name.replace("\\", "/")).strip()
+    while name.startswith(("/", "\\")):
+        name = name[1:].strip()
     # Strip Blender duplicate suffix e.g. .001, .002 (either at end or before extension)
     name = re.sub(r'\.\d{3,}(?=\.[a-zA-Z0-9]+$|$)', '', name)
     while name.lower().endswith(".dds.dds"):
@@ -468,5 +524,4 @@ def clean_texture_name(name: str, force_dds: bool = False) -> str:
         root, _ = os.path.splitext(name)
         name = root + ".dds"
     return name
-
 

@@ -3,3 +3,5 @@ __pycache__/
 *.py[cod]
 *.blend1
 texture/
+*.blend
+*.DS_Store
