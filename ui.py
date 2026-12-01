@@ -454,9 +454,8 @@ class KN5_PT_CarLights(bpy.types.Panel):
 
         if matched_idx >= 0:
             box_match = bl.box()
-            box_match.alert = True
             r_m = box_match.row(align=True)
-            r_m.label(text=f"Selected Mesh in Light List: '{active_obj.name}' [{matched_type}]", icon='CHECKMARK')
+            r_m.label(text=f"Active Mesh: '{active_obj.name}' [{matched_type}]", icon='STRIP_COLOR_04')
             op_f = r_m.operator("kn5.select_light_mesh", text="Focus Details", icon='RESTRICT_SELECT_OFF')
             op_f.index = matched_idx
 

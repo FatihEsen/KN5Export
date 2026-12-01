@@ -5539,8 +5539,7 @@ class KN5_UL_LightEntryList(bpy.types.UIList):
             }
             ic = type_icons.get(item.light_type, 'LIGHT')
             if is_active_mesh:
-                row.alert = True
-                row.label(text="", icon='VIEWZOOM')
+                row.label(text="", icon='STRIP_COLOR_04')
             else:
                 row.label(text="", icon=ic)
 
@@ -5556,10 +5555,11 @@ class KN5_UL_LightEntryList(bpy.types.UIList):
                 'EXTRA_A': 'Extra A',
                 'EXTRA_B': 'Extra B',
             }
+            type_text = type_labels.get(item.light_type, item.light_type)
             if is_active_mesh:
-                row.label(text="● VIEWPORT ACTIVE", icon='CHECKBOX_HLT')
+                row.label(text=type_text, icon='CHECKMARK')
             else:
-                row.label(text=type_labels.get(item.light_type, item.light_type), icon='NONE')
+                row.label(text=type_text, icon='NONE')
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
             layout.label(text=item.mesh_name)
