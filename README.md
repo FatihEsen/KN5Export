@@ -1,7 +1,7 @@
 # 🏎️ Assetto Corsa KN5 Studio for Blender
 
 [![Blender](https://img.shields.io/badge/Blender-3.6%20%7C%204.x%20%7C%205.x-orange?logo=blender)](https://www.blender.org)
-[![Version](https://img.shields.io/badge/version-2.6.0-blue)](blender_manifest.toml)
+[![Version](https://img.shields.io/badge/version-2.8.0-blue)](blender_manifest.toml)
 [![License](https://img.shields.io/badge/license-CC0--1.0-lightgrey)](LICENSE)
 [![AC](https://img.shields.io/badge/Assetto%20Corsa-kn5%20v5%20%7C%20v6-red)]()
 
@@ -10,6 +10,8 @@
 Export `.kn5` cars, tracks & objects, import any `.kn5` back for editing, manage AI lines (`.ai`), track splines (`.csv`), cameras (`.ini`) and material persistence (`.fbx.ini`) — with full Kunos shader support and CSP-ready presets.
 
 > 🇹🇷 Türkçe özet aşağıda: [Türkçe Kurulum ve Kullanım](#-türkçe-kurulum-ve-kullanım)
+
+![Assetto Corsa KN5 Studio UI](docs/screenshot_kn5_studio.png)
 
 ---
 
@@ -71,13 +73,13 @@ One-click presets:
 
 ## 📦 Installation
 
-Works on **Blender 3.6 LTS, 4.x, 5.0 / 5.2**.
+Works on **Blender 3.6 LTS, 4.x, 5.x (tested on 5.3)**.
 
 **Option A — From Disk (recommended):**
 1. Zip this folder as `KN5Export.zip` (keep `__init__.py` + `blender_manifest.toml` at root)
 2. Blender → `Edit → Preferences → Add-ons → Install from Disk` (4.2+: `Get Extensions → Install from Disk`)
-3. Enable `Assetto Corsa KN5 Studio`
-4. `N-Panel → KN5 Studio` appears in 3D Viewport
+3. Enable `Assetto Corsa KN5 Studio` and optionally configure your Assetto Corsa `content/cars` path in Add-on Preferences
+4. `N-Panel → KN5 Car / KN5 Track / KN5 Shader` tabs appear in 3D Viewport
 
 **Option B — Dev sync (Windows):**
 ```powershell
@@ -122,7 +124,8 @@ KN5Export/
 ├── track_csv.py         # .csv load/save
 ├── track_ini.py         # camera/checkpoint .ini
 ├── fbx_ini.py           # .fbx.ini persistence (ALPHABLEND/ALPHATEST)
-├── ui.py                # N-Panel + Material/Object panels
+├── ui.py                # N-Panel (KN5 Car / Track / Shader) + Material/Object panels
+├── validation.py        # Live scene/INI/texture/LOD diagnostics
 └── constants.py         # Shaders, presets, name patterns
 ```
 

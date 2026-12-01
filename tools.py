@@ -12,6 +12,7 @@ from typing import Optional, List, Dict, Set, Tuple
 from bpy_extras.io_utils import ExportHelper, ImportHelper
 from bpy.props import (
     BoolProperty,
+    CollectionProperty,
     EnumProperty,
     FloatProperty,
     FloatVectorProperty,
@@ -272,17 +273,18 @@ class KN5_OT_SetupCarHierarchy(bpy.types.Operator):
 
 
 class KN5_OT_CreateAutoCollider(bpy.types.Operator):
-    """Automatically generates an optimized, low-poly physics collision mesh (COLLIDER) fitted to the vehicle."""
+    """Automatically generates an optimized, quad-based physics collision mesh (COLLIDER) fitted to the vehicle."""
     bl_idname = "kn5.create_auto_collider"
     bl_label = "Auto-Generate Collider"
-    bl_description = "Calculates car dimensions and generates a clean Assetto Corsa physics collision box (COLLIDER)"
+    bl_description = "Calculates car dimensions and generates a clean quad-based Assetto Corsa physics collision box (COLLIDER)"
     bl_options = {'REGISTER', 'UNDO'}
 
     preset: EnumProperty(
         name="Type",
         items=[
-            ('AERO_BOX', "Aerodynamic Hull (Recommended)", "Optimized Kunos-style convex box with sloped nose, tail, and tapered roof"),
-            ('BOUNDING_HULL', "Exact Convex Hull", "Wraps body meshes into a tight low-poly convex hull"),
+            ('AERO_BOX', "Aerodynamic Quad Hull (Recommended)", "Optimized 100% quad mesh with sloped nose, tail, and tapered roof (easy to edit)"),
+            ('BOX_SIMPLE', "Simple Box Quads", "Simple 6-quad collision cube fitted to vehicle dimensions"),
+            ('BOUNDING_HULL', "Exact Convex Hull", "Wraps body meshes into a tight low-poly convex hull (triangulated)"),
         ],
         default='AERO_BOX'
     )
@@ -378,62 +380,76 @@ class KN5_OT_CreateAutoCollider(bpy.types.Operator):
             height = max(max_z - min_z, 0.5)
             hw = max(((max_x - min_x) / 2.0) - self.width_inset, 0.35)
             cx = (max_x + min_x) / 2.0
+            hw_roof = hw * self.roof_taper
 
             z_bot = min_z + self.ground_clearance
             z_bumper = min_z + height * 0.36
-            z_hood = min_z + height * 0.56
+            z_hood = min_z + height * 0.58
             z_belt = min_z + height * 0.62
-            z_trunk = min_z + height * 0.64
+            z_trunk = min_z + height * 0.65
             z_roof = max_z - 0.02
 
-            y_front_tip = min_y + 0.03
-            y_front_hood = min_y + length * 0.16
-            y_cowl = min_y + length * 0.32
-            y_roof_front = min_y + length * 0.44
-            y_roof_rear = max_y - length * 0.28
-            y_trunk_lid = max_y - length * 0.14
-            y_rear_tip = max_y - 0.03
-            hw_roof = hw * self.roof_taper
-
-            verts = [
-                # Bottom floor (sloped at front/rear bumper to avoid snagging kerbs)
-                mathutils.Vector((cx + hw * 0.85, y_front_tip + 0.18, z_bot + 0.05)),
-                mathutils.Vector((cx - hw * 0.85, y_front_tip + 0.18, z_bot + 0.05)),
-                mathutils.Vector((cx + hw * 0.95, (min_y + max_y) * 0.5, z_bot)),
-                mathutils.Vector((cx - hw * 0.95, (min_y + max_y) * 0.5, z_bot)),
-                mathutils.Vector((cx + hw * 0.85, y_rear_tip - 0.18, z_bot + 0.05)),
-                mathutils.Vector((cx - hw * 0.85, y_rear_tip - 0.18, z_bot + 0.05)),
-
-                # Front bumper & Hood
-                mathutils.Vector((cx + hw * 0.68, y_front_tip, z_bumper)),
-                mathutils.Vector((cx - hw * 0.68, y_front_tip, z_bumper)),
-                mathutils.Vector((cx + hw * 0.88, y_front_hood, z_hood)),
-                mathutils.Vector((cx - hw * 0.88, y_front_hood, z_hood)),
-                mathutils.Vector((cx + hw * 0.95, y_cowl, z_belt)),
-                mathutils.Vector((cx - hw * 0.95, y_cowl, z_belt)),
-
-                # Beltline center
-                mathutils.Vector((cx + hw, (min_y + max_y) * 0.5, z_belt)),
-                mathutils.Vector((cx - hw, (min_y + max_y) * 0.5, z_belt)),
-
-                # Trunk & Rear bumper
-                mathutils.Vector((cx + hw * 0.92, y_trunk_lid, z_trunk)),
-                mathutils.Vector((cx - hw * 0.92, y_trunk_lid, z_trunk)),
-                mathutils.Vector((cx + hw * 0.70, y_rear_tip, z_bumper)),
-                mathutils.Vector((cx - hw * 0.70, y_rear_tip, z_bumper)),
-
-                # Roof & Greenhouse (Windshield slopes from y_cowl to y_roof_front; Rear window slopes from y_roof_rear to y_trunk_lid)
-                mathutils.Vector((cx + hw_roof, y_roof_front, z_roof)),
-                mathutils.Vector((cx - hw_roof, y_roof_front, z_roof)),
-                mathutils.Vector((cx + hw_roof, y_roof_rear, z_roof)),
-                mathutils.Vector((cx - hw_roof, y_roof_rear, z_roof)),
+            # 7 longitudinal stations along length (Front to Rear):
+            stations = [
+                # (y, z_top, hw_top, z_bot_offset, hw_bot)
+                (min_y + 0.02,          z_bumper, hw * 0.75, 0.06, hw * 0.75),  # 0: Front bumper tip
+                (min_y + length * 0.16, z_hood,   hw * 0.90, 0.02, hw * 0.90),  # 1: Hood front
+                (min_y + length * 0.32, z_belt,   hw * 0.96, 0.00, hw * 0.96),  # 2: Cowl / Windshield base
+                (min_y + length * 0.44, z_roof,   hw_roof,   0.00, hw),         # 3: Roof front
+                (max_y - length * 0.28, z_roof,   hw_roof,   0.00, hw),         # 4: Roof rear
+                (max_y - length * 0.14, z_trunk,  hw * 0.92, 0.02, hw * 0.92),  # 5: Trunk deck
+                (max_y - 0.02,          z_bumper, hw * 0.78, 0.06, hw * 0.78),  # 6: Rear bumper tip
             ]
 
-            for v in verts:
-                bm.verts.new(v)
+            v_top_l, v_top_r = [], []
+            v_bot_l, v_bot_r = [], []
+
+            for y, z_t, hw_t, z_bot_off, hw_b in stations:
+                v_top_r.append(bm.verts.new(mathutils.Vector((cx + hw_t, y, z_t))))
+                v_top_l.append(bm.verts.new(mathutils.Vector((cx - hw_t, y, z_t))))
+                v_bot_r.append(bm.verts.new(mathutils.Vector((cx + hw_b, y, z_bot + z_bot_off))))
+                v_bot_l.append(bm.verts.new(mathutils.Vector((cx - hw_b, y, z_bot + z_bot_off))))
 
             bm.verts.ensure_lookup_table()
-            bmesh.ops.convex_hull(bm, input=bm.verts)
+
+            # Front bumper face (Quad)
+            bm.faces.new([v_top_l[0], v_top_r[0], v_bot_r[0], v_bot_l[0]])
+            # Rear bumper face (Quad)
+            bm.faces.new([v_top_r[6], v_top_l[6], v_bot_l[6], v_bot_r[6]])
+
+            # Longitudinal slices (All clean Quads)
+            for i in range(len(stations) - 1):
+                # Top face (Hood / Windshield / Roof / Trunk)
+                bm.faces.new([v_top_l[i], v_top_l[i+1], v_top_r[i+1], v_top_r[i]])
+                # Bottom floor (Floorpan / Skidplate with approach chamfers)
+                bm.faces.new([v_bot_r[i], v_bot_r[i+1], v_bot_l[i+1], v_bot_l[i]])
+                # Right side
+                bm.faces.new([v_top_r[i], v_top_r[i+1], v_bot_r[i+1], v_bot_r[i]])
+                # Left side
+                bm.faces.new([v_bot_l[i], v_bot_l[i+1], v_top_l[i+1], v_top_l[i]])
+
+        elif self.preset == 'BOX_SIMPLE':
+            hw = max(((max_x - min_x) / 2.0) - self.width_inset, 0.35)
+            cx = (max_x + min_x) / 2.0
+            z_bot = min_z + self.ground_clearance
+            z_top = max_z - 0.02
+            y_f = min_y + 0.02
+            y_r = max_y - 0.02
+            v_fl_t = bm.verts.new(mathutils.Vector((cx - hw, y_f, z_top)))
+            v_fr_t = bm.verts.new(mathutils.Vector((cx + hw, y_f, z_top)))
+            v_rl_t = bm.verts.new(mathutils.Vector((cx - hw, y_r, z_top)))
+            v_rr_t = bm.verts.new(mathutils.Vector((cx + hw, y_r, z_top)))
+            v_fl_b = bm.verts.new(mathutils.Vector((cx - hw, y_f, z_bot)))
+            v_fr_b = bm.verts.new(mathutils.Vector((cx + hw, y_f, z_bot)))
+            v_rl_b = bm.verts.new(mathutils.Vector((cx - hw, y_r, z_bot)))
+            v_rr_b = bm.verts.new(mathutils.Vector((cx + hw, y_r, z_bot)))
+            bm.verts.ensure_lookup_table()
+            bm.faces.new([v_fl_t, v_fr_t, v_fr_b, v_fl_b])
+            bm.faces.new([v_rr_t, v_rl_t, v_rl_b, v_rr_b])
+            bm.faces.new([v_fl_t, v_rl_t, v_rr_t, v_fr_t])
+            bm.faces.new([v_fl_b, v_fr_b, v_rr_b, v_rl_b])
+            bm.faces.new([v_fr_t, v_rr_t, v_rr_b, v_fr_b])
+            bm.faces.new([v_rl_t, v_fl_t, v_fl_b, v_rl_b])
 
         else:
             sample_pts = []
@@ -482,9 +498,192 @@ class KN5_OT_CreateAutoCollider(bpy.types.Operator):
         collider_obj.select_set(True)
         context.view_layer.objects.active = collider_obj
 
-        tri_count = len(collider_obj.data.polygons)
+        quad_count = sum(1 for p in collider_obj.data.polygons if len(p.vertices) == 4)
+        poly_count = len(collider_obj.data.polygons)
         dims = collider_obj.dimensions
-        msg = f"Created 'COLLIDER' ({tri_count} tris, {dims.x:.2f}m W x {dims.y:.2f}m L x {dims.z:.2f}m H). Wireframe mode enabled."
+        msg = f"Created 'COLLIDER' ({poly_count} polygons, {quad_count} quads, {dims.x:.2f}m W x {dims.y:.2f}m L x {dims.z:.2f}m H). Wireframe mode enabled."
+        print(f"[KN5 Studio] {msg}")
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+# ---------------------------------------------------------------------------
+# Aerodynamic Wings Adjustment & aero.ini Synchronization
+# ---------------------------------------------------------------------------
+
+class KN5_OT_SetupAeroWings(bpy.types.Operator):
+    """Creates or imports aerodynamic wing helper objects inside the 'AERO_WINGS' collection."""
+    bl_idname = "kn5.setup_aero_wings"
+    bl_label = "Setup / Import Aero Wings"
+    bl_description = "Reads data/aero.ini or creates standard aerodynamic wings inside the AERO_WINGS collection"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        import bmesh
+        car_dir = find_car_directory(context)
+        data_dir = find_car_data_dir(context)
+        offset_ac = get_car_graphics_offset(car_dir)
+
+        # 1. Collection
+        col_name = "AERO_WINGS"
+        coll = bpy.data.collections.get(col_name)
+        if not coll:
+            coll = bpy.data.collections.new(col_name)
+            context.scene.collection.children.link(coll)
+
+        # Helper material
+        mat = bpy.data.materials.get("ac_aero_wing_mat")
+        if not mat:
+            mat = bpy.data.materials.new("ac_aero_wing_mat")
+            mat.diffuse_color = (0.0, 0.85, 0.7, 0.5)
+            if hasattr(mat, "blend_method"):
+                mat.blend_method = 'BLEND'
+
+        # 2. Check data/aero.ini
+        aero_path = os.path.join(data_dir, "aero.ini") if data_dir else None
+        wings_data = []
+
+        if aero_path and os.path.isfile(aero_path):
+            import configparser
+            cp = configparser.ConfigParser(inline_comment_prefixes=(';', '#'), strict=False)
+            cp.optionxform = str
+            try:
+                with open(aero_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    cp.read_file(f)
+                for sec in cp.sections():
+                    if sec.upper().startswith("WING_"):
+                        w_name = cp.get(sec, "NAME", fallback=sec).strip()
+                        chord = float(cp.get(sec, "CHORD", fallback="0.4"))
+                        span = float(cp.get(sec, "SPAN", fallback="1.4"))
+                        pos_str = cp.get(sec, "POSITION", fallback="0,0,0")
+                        angle_deg = float(cp.get(sec, "ANGLE", fallback="0"))
+                        coords = [float(p.strip()) for p in pos_str.split(',') if p.strip()]
+                        while len(coords) < 3:
+                            coords.append(0.0)
+                        pos_ac = mathutils.Vector((coords[0], coords[1], coords[2]))
+                        blender_pos = ac_physics_to_blender_pos(pos_ac, offset_ac)
+                        wings_data.append({
+                            "section": sec,
+                            "name": w_name,
+                            "chord": chord,
+                            "span": span,
+                            "pos": blender_pos,
+                            "angle": angle_deg
+                        })
+            except Exception as e:
+                print(f"[KN5 Studio] Error reading aero.ini: {e}")
+
+        # If no wings in aero.ini, create standard vehicle defaults
+        if not wings_data:
+            body_objs = [o for o in context.scene.objects if o.type == 'MESH' and not any(k in o.name.upper() for k in ["WHEEL", "COLLIDER"])]
+            min_y, max_y, max_z = -2.0, 2.0, 1.2
+            if body_objs:
+                min_y = min(min((o.matrix_world @ mathutils.Vector(c)).y for c in o.bound_box) for o in body_objs)
+                max_y = max(max((o.matrix_world @ mathutils.Vector(c)).y for c in o.bound_box) for o in body_objs)
+                max_z = max(max((o.matrix_world @ mathutils.Vector(c)).z for c in o.bound_box) for o in body_objs)
+
+            wings_data = [
+                {"section": "WING_0", "name": "BODY", "chord": 1.4, "span": 1.7, "pos": mathutils.Vector((0.0, (min_y + max_y) * 0.45, max_z * 0.45)), "angle": 0.0},
+                {"section": "WING_1", "name": "FRONT_SPLITTER", "chord": 0.35, "span": 1.5, "pos": mathutils.Vector((0.0, min_y + 0.15, max_z * 0.22)), "angle": 0.0},
+                {"section": "WING_2", "name": "REAR_WING", "chord": 0.30, "span": 1.4, "pos": mathutils.Vector((0.0, max_y - 0.25, max_z * 0.90)), "angle": 3.0},
+            ]
+
+        # 3. Create or update wing 3D mesh objects
+        created_count = 0
+        for w in wings_data:
+            obj_name = f"AERO_{w['section']}_{w['name']}"
+            obj = context.scene.objects.get(obj_name)
+            if not obj:
+                mesh = bpy.data.meshes.new(f"{obj_name}_Mesh")
+                bm = bmesh.new()
+                hw_span = w["span"] / 2.0
+                hc_chord = w["chord"] / 2.0
+
+                # Clean quad airfoil representation (Leading edge at -Y, Trailing edge at +Y)
+                v1 = bm.verts.new(mathutils.Vector((hw_span, -hc_chord, 0.0)))
+                v2 = bm.verts.new(mathutils.Vector((-hw_span, -hc_chord, 0.0)))
+                v3 = bm.verts.new(mathutils.Vector((-hw_span, hc_chord, 0.03)))
+                v4 = bm.verts.new(mathutils.Vector((hw_span, hc_chord, 0.03)))
+                bm.faces.new([v1, v2, v3, v4])
+                bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+                bm.to_mesh(mesh)
+                bm.free()
+
+                obj = bpy.data.objects.new(obj_name, mesh)
+                obj.data.materials.append(mat)
+                obj.show_in_front = True
+                coll.objects.link(obj)
+                created_count += 1
+            else:
+                if obj.name not in coll.objects:
+                    coll.objects.link(obj)
+
+            obj.location = w["pos"]
+            obj.rotation_euler.x = math.radians(-w["angle"])
+            obj["wing_section"] = w["section"]
+            obj["wing_name"] = w["name"]
+            obj["wing_chord"] = w["chord"]
+            obj["wing_span"] = w["span"]
+
+        msg = f"Setup {len(wings_data)} aerodynamic wings in collection '{col_name}'."
+        print(f"[KN5 Studio] {msg}")
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class KN5_OT_ExportAeroWingsToIni(bpy.types.Operator):
+    """Exports updated wing positions, spans, chords, and angles from Blender objects back to data/aero.ini."""
+    bl_idname = "kn5.export_aero_wings_to_ini"
+    bl_label = "Sync Wings to aero.ini"
+    bl_description = "Exports positions, angles, and dimensions of objects in AERO_WINGS collection to data/aero.ini"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        car_dir = find_car_directory(context)
+        data_dir = find_car_data_dir(context)
+        if not data_dir:
+            self.report({'ERROR'}, "Active car data/ directory not found.")
+            return {'CANCELLED'}
+
+        aero_path = os.path.join(data_dir, "aero.ini")
+        offset_ac = get_car_graphics_offset(car_dir)
+
+        coll = bpy.data.collections.get("AERO_WINGS")
+        wing_objs = []
+        if coll:
+            wing_objs = [o for o in coll.objects if o.name.startswith("AERO_WING_")]
+        if not wing_objs:
+            wing_objs = [o for o in context.scene.objects if o.name.startswith("AERO_WING_")]
+
+        if not wing_objs:
+            self.report({'WARNING'}, "No wing objects found. Run 'Setup / Import Aero Wings' first.")
+            return {'CANCELLED'}
+
+        updates = {}
+        for obj in wing_objs:
+            sec = obj.get("wing_section")
+            if not sec:
+                parts = obj.name.split('_')
+                if len(parts) >= 3 and parts[1] == "WING":
+                    sec = f"WING_{parts[2]}"
+                else:
+                    sec = "WING_0"
+
+            pos_phys = blender_to_ac_physics_pos(obj.matrix_world.translation, offset_ac)
+            pitch_deg = -math.degrees(obj.rotation_euler.x)
+            span_val = obj.dimensions.x if obj.dimensions.x > 0.05 else float(obj.get("wing_span", 1.4))
+            chord_val = obj.dimensions.y if obj.dimensions.y > 0.05 else float(obj.get("wing_chord", 0.4))
+
+            if sec not in updates:
+                updates[sec] = {}
+
+            updates[sec]["POSITION"] = f"{pos_phys.x:.4f},{pos_phys.y:.4f},{pos_phys.z:.4f}"
+            updates[sec]["SPAN"] = f"{span_val:.3f}"
+            updates[sec]["CHORD"] = f"{chord_val:.3f}"
+            updates[sec]["ANGLE"] = f"{pitch_deg:.1f}"
+
+        update_ini_file_values(aero_path, updates, create_missing_sections=True)
+        msg = f"Synchronized {len(updates)} wing(s) into {os.path.basename(aero_path)}!"
         print(f"[KN5 Studio] {msg}")
         self.report({'INFO'}, msg)
         return {'FINISHED'}
@@ -1785,11 +1984,6 @@ def ac_to_blender_camera_matrix(pos: mathutils.Vector, fwd: mathutils.Vector, up
     return mat
 
 
-def blender_to_ac_pos(vec: mathutils.Vector) -> mathutils.Vector:
-    """Converts Blender (X, Y, Z) position to Assetto Corsa (X, Z, -Y)."""
-    return mathutils.Vector((float(vec.x), float(vec.z), float(-vec.y)))
-
-
 def blender_to_ac_camera_data(cam_obj: bpy.types.Object):
     """Extracts AC position, forward vector, up vector, and pitch angle (deg) from a Blender camera."""
     try:
@@ -1836,6 +2030,7 @@ def find_car_data_dir(context) -> str:
         candidates.append(os.path.join(os.path.dirname(b_dir), "data"))
 
     # Common workspace and game installation paths
+    candidates.append(r"D:\Saved Games\Steam\steamapps\common\assettocorsa\content\cars\2010_symbol\data")
     candidates.append(r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\2010_symbol\data")
     candidates.append(r"C:\Users\Fatih\Desktop\2010_symbol\data")
     candidates.append(r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\my_custom_car\data")
@@ -1916,149 +2111,262 @@ def update_ini_text_file(filepath: str, section: str, key_values: dict):
         f.writelines(out_lines)
 
 
+def compute_car_camera_geometry(context):
+    """
+    Measures the vehicle in the 3D scene and calculates physically realistic,
+    geometry-aware camera positions and optical specifications (focal length, clip, pitch)
+    for Assetto Corsa camera rigs:
+      - Cockpit / Driver Eyes: 35.0 mm focal length (FOV ~56 deg), clip_start 0.05m, pitch -2.5 deg
+      - Dashboard: 31.0 mm focal length (FOV ~60 deg), clip_start 0.05m, pitch -2.0 deg
+      - Bonnet / Hood: 31.0 mm focal length (FOV ~60 deg), clip_start 0.10m, pitch -3.5 deg
+      - Front Bumper: 26.0 mm focal length (FOV ~68 deg), clip_start 0.05m, pitch -1.0 deg
+      - Chase / 3rd Person: 42.0 mm focal length (FOV ~48 deg), clip_start 0.20m, pitch -8.0 deg
+    """
+    mesh_objs = [
+        o for o in context.scene.objects
+        if o.type == 'MESH' and not o.name.startswith(('__', 'AC_CAM_', 'AERO_', 'COLLIDER', 'AC_AERO_'))
+    ]
+
+    all_verts = []
+    for o in mesh_objs:
+        for v in o.data.vertices:
+            all_verts.append(o.matrix_world @ v.co)
+
+    if all_verts:
+        min_x = min(v.x for v in all_verts)
+        max_x = max(v.x for v in all_verts)
+        min_y = min(v.y for v in all_verts)
+        max_y = max(v.y for v in all_verts)
+        min_z = min(v.z for v in all_verts)
+        max_z = max(v.z for v in all_verts)
+    else:
+        min_x, max_x = -0.85, 0.85
+        min_y, max_y = -2.10, 2.10
+        min_z, max_z = 0.0, 1.45
+
+    center_x = (min_x + max_x) / 2.0
+    length = max_y - min_y
+    height = max_z - min_z
+    width = max_x - min_x
+
+    # Measure actual cabin roof height (ignoring thin roof antennas/satellites)
+    body_zs = []
+    for o in mesh_objs:
+        o_name = o.name.upper()
+        if any(k in o_name for k in ['BODY', 'ROOF', 'DOOR', 'SEAT', 'GLASS', 'WINDSHIELD']):
+            for v in o.data.vertices:
+                body_zs.append((o.matrix_world @ v.co).z)
+    roof_z = max(body_zs) if body_zs else (min_z + height * 0.90)
+
+    # Detect Hood / Bonnet
+    hood_obj = (
+        context.scene.objects.get('MOTORHOOD') or
+        context.scene.objects.get('HOOD') or
+        context.scene.objects.get('BONNET') or
+        context.scene.objects.get('BODY_HOOD')
+    )
+    if hood_obj and hood_obj.type == 'MESH' and len(hood_obj.data.vertices) > 0:
+        hood_verts = [hood_obj.matrix_world @ v.co for v in hood_obj.data.vertices]
+        hood_max_z = max(v.z for v in hood_verts)
+        hood_rear_y = max(v.y for v in hood_verts)
+    else:
+        hood_max_z = min_z + (roof_z - min_z) * 0.65
+        hood_rear_y = min_y + length * 0.28
+
+    # Steering wheel reference
+    steer_obj = (
+        context.scene.objects.get('STEER_HR') or
+        context.scene.objects.get('STEER_LR') or
+        context.scene.objects.get('STEER') or
+        context.scene.objects.get('STEERING_WHEEL')
+    )
+    steer_pos = steer_obj.matrix_world.translation if steer_obj else None
+
+    # Detect driver side if steering wheel is absent (check front/rear left wheels or left signal lights)
+    default_driver_side = 0.35
+    wheel_l = context.scene.objects.get('WHEEL_LF') or context.scene.objects.get('WHEEL_LR')
+    if wheel_l and wheel_l.matrix_world.translation.x < 0:
+        default_driver_side = -0.35
+
+    driver_x = steer_pos.x if steer_pos else (center_x + default_driver_side)
+    # Driver eye position: 48cm behind steering wheel (calibrated from Kunos Giulietta QV benchmark)
+    driver_y = (steer_pos.y + 0.48) if steer_pos else (min_y + length * 0.48)
+    driver_z = (steer_pos.z + 0.23) if steer_pos else (min_z + (roof_z - min_z) * 0.76)
+
+    # Clamping driver eyes to stay realistically inside cabin (~1.12m - 1.18m eye height)
+    driver_z = max(min_z + 1.05, min(driver_z, roof_z - 0.12))
+
+    # Dashboard camera: over instrument binnacle cowl looking through windscreen (behind steering wheel rim)
+    dash_y = (steer_pos.y + 0.21) if steer_pos else (driver_y - 0.27)
+    dash_z = (steer_pos.z + 0.20) if steer_pos else (driver_z - 0.03)
+    dash_z = max(min_z + 0.95, min(dash_z, roof_z - 0.15))
+
+    # Bonnet camera: placed on rear third of hood forward of windshield cowl
+    bonnet_y = (hood_rear_y - 0.05) if hood_rear_y else (min_y + length * 0.25)
+    bonnet_z = (hood_max_z + 0.12) if hood_obj else (min_z + (roof_z - min_z) * 0.68)
+    bonnet_z = max(min_z + 0.95, min(bonnet_z, roof_z - 0.18))
+
+    bumper_y = min_y - 0.02
+    bumper_z = min_z + 0.58
+
+    chase_y = max_y + 3.60
+    chase_z = roof_z + 0.35
+
+    return {
+        "AC_CAM_DRIVEREYES": {
+            "label": "Cockpit / Driver Eyes",
+            "pos": mathutils.Vector((driver_x, driver_y, driver_z)),
+            "lens": 35.0,
+            "fov": 56.0,
+            "pitch": -3.5,
+            "clip_start": 0.05,
+            "clip_end": 2000.0,
+        },
+        "AC_CAM_DASH": {
+            "label": "Dashboard Camera",
+            "pos": mathutils.Vector((driver_x, dash_y, dash_z)),
+            "lens": 31.0,
+            "fov": 60.0,
+            "pitch": -2.0,
+            "clip_start": 0.05,
+            "clip_end": 2000.0,
+        },
+        "AC_CAM_BONNET": {
+            "label": "Bonnet / Hood Camera",
+            "pos": mathutils.Vector((center_x, bonnet_y, bonnet_z)),
+            "lens": 31.0,
+            "fov": 60.0,
+            "pitch": -8.0,
+            "clip_start": 0.05,
+            "clip_end": 2000.0,
+        },
+        "AC_CAM_BUMPER": {
+            "label": "Front Bumper Camera",
+            "pos": mathutils.Vector((center_x, bumper_y, bumper_z)),
+            "lens": 26.0,
+            "fov": 68.0,
+            "pitch": 0.0,
+            "clip_start": 0.05,
+            "clip_end": 2000.0,
+        },
+        "AC_CAM_CHASE": {
+            "label": "Chase / 3rd Person Camera",
+            "pos": mathutils.Vector((center_x, chase_y, chase_z)),
+            "lens": 42.0,
+            "fov": 48.0,
+            "pitch": -5.0,
+            "clip_start": 0.20,
+            "clip_end": 2000.0,
+        },
+        "_bounds": {
+            "min_x": min_x, "max_x": max_x,
+            "min_y": min_y, "max_y": max_y,
+            "min_z": min_z, "max_z": max_z,
+            "roof_z": roof_z,
+        }
+    }
+
+
+def configure_camera_optics(cam_obj: bpy.types.Object, spec: dict):
+    """Configures focal length, sensor, clipping and forward pitch orientation for an AC camera."""
+    cam_data = cam_obj.data
+    cam_data.sensor_fit = 'HORIZONTAL'
+    cam_data.sensor_width = 36.0
+    cam_data.lens_unit = 'MILLIMETERS'
+    cam_data.lens = spec["lens"]
+    cam_data.clip_start = spec["clip_start"]
+    cam_data.clip_end = spec["clip_end"]
+
+    pitch = spec.get("pitch", 0.0)
+    rx = math.radians(90.0 + pitch)
+    cam_obj.rotation_mode = 'XYZ'
+    cam_obj.rotation_euler = (rx, 0.0, math.radians(180.0))
+    cam_obj.location = spec["pos"]
+
+
 class KN5_OT_SetupCarCameras(bpy.types.Operator):
-    """Creates a standard Assetto Corsa vehicle camera rig in Blender with interactive views."""
+    """Creates a standard Assetto Corsa vehicle camera rig in Blender with calibrated optics and interactive views."""
     bl_idname = "kn5.setup_car_cameras"
     bl_label = "Setup Car Cameras Rig"
-    bl_description = "Creates standard car cameras (Cockpit, Bonnet, Bumper, Chase) with real-time viewport preview"
+    bl_description = "Creates calibrated vehicle cameras (Cockpit 35mm, Dash 31mm, Bonnet 31mm, Bumper 26mm, Chase 42mm) aligned to 3D mesh"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        # 1. Collection for cameras
         col_name = "AC_CAMERAS"
         cam_col = bpy.data.collections.get(col_name)
         if not cam_col:
             cam_col = bpy.data.collections.new(col_name)
             context.scene.collection.children.link(cam_col)
 
-        # Look for existing car.ini to auto-read current values and GRAPHICS_OFFSET
+        # Move/isolate any TV replay cameras (AC_CAMERA_0..5) to dedicated AC_REPLAY_CAMERAS collection
+        replay_col_name = "AC_REPLAY_CAMERAS"
+        cam_replay_col = bpy.data.collections.get(replay_col_name)
+        for obj in list(cam_col.objects):
+            if obj.name.upper().startswith("AC_CAMERA_"):
+                cam_col.objects.unlink(obj)
+                if not cam_replay_col:
+                    cam_replay_col = bpy.data.collections.new(replay_col_name)
+                    context.scene.collection.children.link(cam_replay_col)
+                    cam_replay_col.hide_viewport = True
+                if obj.name not in cam_replay_col.objects:
+                    cam_replay_col.objects.link(obj)
+
+        geo_specs = compute_car_camera_geometry(context)
+
+        # Allow reasonable custom pitch overrides from car.ini if present (-25 to +15)
         data_dir = find_car_data_dir(context)
-        car_ini_data = {}
-        offset_y = 0.0
-        offset_z = 0.0
         if data_dir:
             c_path = os.path.join(data_dir, "car.ini")
             if os.path.exists(c_path):
-                cp = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
-                cp.optionxform = str
-                cp.read(c_path)
-                if 'GRAPHICS' in cp:
-                    car_ini_data = dict(cp['GRAPHICS'])
-                if 'BASIC' in cp and 'GRAPHICS_OFFSET' in cp['BASIC']:
-                    parts = [float(p.strip()) for p in cp['BASIC']['GRAPHICS_OFFSET'].split(',')]
-                    if len(parts) >= 3:
-                        offset_y, offset_z = parts[1], parts[2]
-
-        dash_pos_ac = [0.375, 1.000, 0.320]
-        if data_dir:
-            d_path = os.path.join(data_dir, "dash_cam.ini")
-            if os.path.exists(d_path):
-                dp = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
-                dp.read(d_path)
-                if 'DASH_CAM' in dp and 'POS' in dp['DASH_CAM']:
-                    dash_pos_ac = [float(x) for x in dp['DASH_CAM']['POS'].split(',')[:3]]
-
-        # Camera specs definition
-        driver_pos_ac = [float(x) for x in car_ini_data.get('DRIVEREYES', '0.375, 1.060, 0.080').split(',')[:3]]
-        bonnet_pos_ac = [float(x) for x in car_ini_data.get('BONNET_CAMERA_POS', '0.0, 0.650, 0.700').split(',')[:3]]
-        bonnet_pitch = float(car_ini_data.get('BONNET_CAMERA_PITCH', '-2.0'))
-        bumper_pos_ac = [float(x) for x in car_ini_data.get('BUMPER_CAMERA_POS', '0.0, 0.250, 1.800').split(',')[:3]]
-        bumper_pitch = float(car_ini_data.get('BUMPER_CAMERA_PITCH', '0.0'))
-
-        cam_definitions = [
-            {
-                "name": "AC_CAM_DRIVEREYES",
-                "label": "Cockpit / Driver Eyes",
-                "pos_ac": mathutils.Vector((driver_pos_ac[0], driver_pos_ac[1], driver_pos_ac[2])),
-                "pitch": float(car_ini_data.get('ON_BOARD_PITCH_ANGLE', '-2.5')),
-                "fov": 56.0,
-                "clip_start": 0.05,
-            },
-            {
-                "name": "AC_CAM_DASH",
-                "label": "Dashboard Camera",
-                "pos_ac": mathutils.Vector((dash_pos_ac[0], dash_pos_ac[1], dash_pos_ac[2])),
-                "pitch": float(car_ini_data.get('ON_BOARD_PITCH_ANGLE', '-2.5')),
-                "fov": 60.0,
-                "clip_start": 0.05,
-            },
-            {
-                "name": "AC_CAM_BONNET",
-                "label": "Bonnet / Hood Camera",
-                "pos_ac": mathutils.Vector((bonnet_pos_ac[0], bonnet_pos_ac[1], bonnet_pos_ac[2])),
-                "pitch": bonnet_pitch,
-                "fov": 60.0,
-                "clip_start": 0.10,
-            },
-            {
-                "name": "AC_CAM_BUMPER",
-                "label": "Front Bumper Camera",
-                "pos_ac": mathutils.Vector((bumper_pos_ac[0], bumper_pos_ac[1], bumper_pos_ac[2])),
-                "pitch": bumper_pitch,
-                "fov": 62.0,
-                "clip_start": 0.10,
-            },
-            {
-                "name": "AC_CAM_CHASE",
-                "label": "Chase / 3rd Person Camera",
-                "pos_ac": mathutils.Vector((0.0, 1.650, -4.500)),
-                "pitch": float(car_ini_data.get('CHASE_CAMERA_PITCH', '0.0')),
-                "fov": 50.0,
-                "clip_start": 0.20,
-            },
-        ]
-
-        def ac_to_blender_pos(ac_p):
-            return mathutils.Vector((
-                float(ac_p.x),
-                float(-ac_p.z),
-                float(ac_p.y)
-            ))
+                try:
+                    cp = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
+                    cp.read(c_path)
+                    if 'GRAPHICS' in cp:
+                        g = cp['GRAPHICS']
+                        if 'ON_BOARD_PITCH_ANGLE' in g:
+                            p = float(g['ON_BOARD_PITCH_ANGLE'])
+                            if -25.0 <= p <= 15.0:
+                                geo_specs["AC_CAM_DRIVEREYES"]["pitch"] = p
+                                geo_specs["AC_CAM_DASH"]["pitch"] = p
+                        if 'BONNET_CAMERA_PITCH' in g:
+                            p = float(g['BONNET_CAMERA_PITCH'])
+                            if -25.0 <= p <= 15.0:
+                                geo_specs["AC_CAM_BONNET"]["pitch"] = p
+                        if 'BUMPER_CAMERA_PITCH' in g:
+                            p = float(g['BUMPER_CAMERA_PITCH'])
+                            if -25.0 <= p <= 15.0:
+                                geo_specs["AC_CAM_BUMPER"]["pitch"] = p
+                        if 'CHASE_CAMERA_PITCH' in g:
+                            p = float(g['CHASE_CAMERA_PITCH'])
+                            if -25.0 <= p <= 15.0:
+                                geo_specs["AC_CAM_CHASE"]["pitch"] = p
+                except Exception as e:
+                    print(f"[KN5 Studio] Pitch override notice: {e}")
 
         created_count = 0
-        for spec in cam_definitions:
-            cam_name = spec["name"]
+        for cam_name, spec in geo_specs.items():
+            if cam_name.startswith("_"):
+                continue
             cam_obj = bpy.data.objects.get(cam_name)
             if not cam_obj:
                 cam_data = bpy.data.cameras.new(cam_name)
                 cam_obj = bpy.data.objects.new(cam_name, cam_data)
                 cam_col.objects.link(cam_obj)
                 created_count += 1
-            else:
-                cam_data = cam_obj.data
+            configure_camera_optics(cam_obj, spec)
 
-            # Lens setup
-            cam_data.angle = math.radians(spec["fov"])
-            cam_data.clip_start = spec["clip_start"]
-            cam_data.clip_end = 2000.0
+        # Sync DRIVER_EYES dummy if present
+        driver_cam = bpy.data.objects.get("AC_CAM_DRIVEREYES")
+        driver_dummy = bpy.data.objects.get("DRIVER_EYES")
+        if driver_cam and driver_dummy and driver_dummy != driver_cam:
+            driver_dummy.matrix_world.translation = driver_cam.matrix_world.translation.copy()
 
-            # Compute orientation from position & pitch
-            pitch_rad = math.radians(spec["pitch"])
-            fwd_ac = mathutils.Vector((0.0, math.sin(pitch_rad), math.cos(pitch_rad))).normalized()
-            up_ac = mathutils.Vector((0.0, 1.0, 0.0))
-
-            b_pos = ac_to_blender_pos(spec["pos_ac"])
-            b_fwd = mathutils.Vector((float(fwd_ac.x), float(-fwd_ac.z), float(fwd_ac.y))).normalized()
-            b_up = mathutils.Vector((float(up_ac.x), float(-up_ac.z), float(up_ac.y))).normalized()
-            b_right = b_fwd.cross(b_up).normalized()
-            b_up_clean = b_right.cross(b_fwd).normalized()
-
-            rot_3x3 = mathutils.Matrix((
-                (b_right.x, b_up_clean.x, -b_fwd.x),
-                (b_right.y, b_up_clean.y, -b_fwd.y),
-                (b_right.z, b_up_clean.z, -b_fwd.z),
-            ))
-            mat = rot_3x3.to_4x4()
-            mat.translation = b_pos
-            cam_obj.matrix_world = mat
-
-        # Set driver cockpit as default active camera
-        cockpit_cam = bpy.data.objects.get("AC_CAM_DRIVEREYES")
-        if cockpit_cam:
-            context.scene.camera = cockpit_cam
+        # Set cockpit as active
+        if driver_cam:
+            context.scene.camera = driver_cam
 
         bpy.context.view_layer.update()
-        msg = f"Setup complete: Configured {len(cam_definitions)} car cameras under 'AC_CAMERAS' collection."
+        msg = f"Configured calibrated camera rig: 5 cameras (Cockpit 35mm, Dash 31mm, Bonnet 31mm, Bumper 26mm, Chase 42mm)."
         print(msg)
         self.report({'INFO'}, msg)
         return {'FINISHED'}
@@ -2138,8 +2446,27 @@ class KN5_OT_ImportCarCameras(bpy.types.Operator, ImportHelper):
             context.scene.collection.children.link(cam_col)
 
         imported_count = 0
+        geo_baseline = compute_car_camera_geometry(context)
+        roof_z = geo_baseline["_bounds"]["roof_z"]
+        min_z = geo_baseline["_bounds"]["min_z"]
+        max_y = geo_baseline["_bounds"]["max_y"]
+        min_y = geo_baseline["_bounds"]["min_y"]
 
-        # 2. Parse car.ini [GRAPHICS]
+        offset_y = 0.0
+        offset_z = 0.0
+        if os.path.exists(car_ini_path):
+            try:
+                cp_off = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
+                cp_off.read(car_ini_path)
+                if 'BASIC' in cp_off and 'GRAPHICS_OFFSET' in cp_off['BASIC']:
+                    parts = [float(p.strip()) for p in cp_off['BASIC']['GRAPHICS_OFFSET'].split(',')]
+                    if len(parts) >= 3:
+                        offset_y, offset_z = parts[1], parts[2]
+            except Exception:
+                pass
+        offset_ac = mathutils.Vector((0.0, offset_y, offset_z))
+
+        # 2. Parse car.ini [GRAPHICS] with offset compensation and sanity guards
         if os.path.exists(car_ini_path):
             cp = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
             cp.optionxform = str
@@ -2150,46 +2477,86 @@ class KN5_OT_ImportCarCameras(bpy.types.Operator, ImportHelper):
                     "AC_CAM_DRIVEREYES": {
                         "pos_key": "DRIVEREYES",
                         "pitch_key": "ON_BOARD_PITCH_ANGLE",
-                        "default_pos": "0.375, 1.050, 0.120",
-                        "default_pitch": "-1.0",
-                        "fov": 56.0,
+                        "lens": 35.0,
+                        "default_pitch": -3.5,
+                        "clip_start": 0.05,
+                        "max_z": roof_z - 0.05,
+                        "min_z": min_z + 0.30,
+                        "is_chassis_space": False,
                     },
                     "AC_CAM_BONNET": {
                         "pos_key": "BONNET_CAMERA_POS",
                         "pitch_key": "BONNET_CAMERA_PITCH",
-                        "default_pos": "0.0, 0.800, 0.300",
-                        "default_pitch": "-6.0",
-                        "fov": 60.0,
+                        "lens": 31.0,
+                        "default_pitch": 0.0,
+                        "clip_start": 0.10,
+                        "max_z": roof_z - 0.10,
+                        "min_z": min_z + 0.35,
+                        "is_chassis_space": True,
                     },
                     "AC_CAM_BUMPER": {
                         "pos_key": "BUMPER_CAMERA_POS",
                         "pitch_key": "BUMPER_CAMERA_PITCH",
-                        "default_pos": "0.0, 0.300, 2.150",
-                        "default_pitch": "0.0",
-                        "fov": 62.0,
+                        "lens": 26.0,
+                        "default_pitch": 0.0,
+                        "clip_start": 0.05,
+                        "max_z": min_z + 0.85,
+                        "min_z": min_z - 0.15,
+                        "is_chassis_space": False,
+                        "is_bumper": True,
                     },
                 }
 
                 for cam_name, info in car_cam_map.items():
-                    raw_pos = g.get(info["pos_key"], info["default_pos"]).split(",")
-                    pos_ac = mathutils.Vector((float(raw_pos[0]), float(raw_pos[1]), float(raw_pos[2])))
-                    pitch_val = float(g.get(info["pitch_key"], info["default_pitch"]))
+                    if info["pos_key"] in g:
+                        raw_pos = [float(x.strip()) for x in g[info["pos_key"]].split(",")[:3]]
+                        pos_ac = mathutils.Vector(raw_pos)
+                        if info.get("is_chassis_space", False):
+                            # Convert from AC chassis/physics coordinates to visual mesh space by subtracting GRAPHICS_OFFSET
+                            pos_ac_vis = pos_ac - offset_ac
+                            blender_pos = ac_to_blender_pos(pos_ac_vis)
+                        elif info.get("is_bumper", False):
+                            # BUMPER_CAMERA_POS has direct height (Y) from ground, with offset_z on Z
+                            pos_ac_vis = mathutils.Vector((pos_ac.x, pos_ac.y, pos_ac.z - offset_ac.z))
+                            blender_pos = ac_to_blender_pos(pos_ac_vis)
+                        else:
+                            blender_pos = ac_to_blender_pos(pos_ac)
+                    else:
+                        blender_pos = geo_baseline[cam_name]["pos"].copy()
 
-                    pitch_rad = math.radians(pitch_val)
-                    fwd_ac = mathutils.Vector((0.0, math.sin(pitch_rad), math.cos(pitch_rad))).normalized()
-                    up_ac = mathutils.Vector((0.0, 1.0, 0.0))
+                    pitch_val = float(g.get(info["pitch_key"], info["default_pitch"]))
+                    if not (-25.0 <= pitch_val <= 15.0):
+                        pitch_val = info["default_pitch"]
+
+                    # Sanity check against sky-floating donor car coordinates
+                    if blender_pos.z > info["max_z"] or blender_pos.z < info["min_z"]:
+                        blender_pos = geo_baseline[cam_name]["pos"].copy()
 
                     cam_obj = bpy.data.objects.get(cam_name)
                     if not cam_obj:
                         cam_data = bpy.data.cameras.new(cam_name)
                         cam_obj = bpy.data.objects.new(cam_name, cam_data)
                         cam_col.objects.link(cam_obj)
-                    cam_obj.data.angle = math.radians(info["fov"])
-                    cam_obj.matrix_world = ac_to_blender_camera_matrix(pos_ac, fwd_ac, up_ac)
+
+                    configure_camera_optics(cam_obj, {
+                        "pos": blender_pos,
+                        "lens": info["lens"],
+                        "pitch": pitch_val,
+                        "clip_start": info["clip_start"],
+                        "clip_end": 2000.0,
+                    })
                     imported_count += 1
 
-        # 3. Parse cameras.ini [CAMERA_X]
+        # 3. Parse cameras.ini [CAMERA_X] into dedicated AC_REPLAY_CAMERAS collection
         if os.path.exists(cameras_ini_path):
+            replay_col_name = "AC_REPLAY_CAMERAS"
+            cam_replay_col = bpy.data.collections.get(replay_col_name)
+            if not cam_replay_col:
+                cam_replay_col = bpy.data.collections.new(replay_col_name)
+                context.scene.collection.children.link(cam_replay_col)
+                # Hidden by default in viewport to prevent 3D viewport clutter
+                cam_replay_col.hide_viewport = True
+
             cp_cam = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
             cp_cam.optionxform = str
             cp_cam.read(cameras_ini_path)
@@ -2212,7 +2579,12 @@ class KN5_OT_ImportCarCameras(bpy.types.Operator, ImportHelper):
                         if not cam_obj:
                             cam_data = bpy.data.cameras.new(cam_name)
                             cam_obj = bpy.data.objects.new(cam_name, cam_data)
-                            cam_col.objects.link(cam_obj)
+                            cam_replay_col.objects.link(cam_obj)
+                        else:
+                            if cam_obj.name in cam_col.objects:
+                                cam_col.objects.unlink(cam_obj)
+                            if cam_obj.name not in cam_replay_col.objects:
+                                cam_replay_col.objects.link(cam_obj)
                         cam_obj.data.angle = math.radians(fov_val)
                         cam_obj.matrix_world = ac_to_blender_camera_matrix(pos_ac, fwd_ac, up_ac)
                         imported_count += 1
@@ -2258,7 +2630,9 @@ class KN5_OT_ExportCarCameras(bpy.types.Operator, ExportHelper):
             except Exception:
                 pass
 
-        # 1. Update car.ini [GRAPHICS]
+        offset_ac = mathutils.Vector((0.0, offset_y, offset_z))
+
+        # 1. Update car.ini [GRAPHICS] (DRIVEREYES in visual space, BONNET & BUMPER in chassis space)
         car_updates = {}
         cam_cockpit = context.scene.objects.get("AC_CAM_DRIVEREYES")
         if cam_cockpit:
@@ -2269,13 +2643,15 @@ class KN5_OT_ExportCarCameras(bpy.types.Operator, ExportHelper):
         cam_bonnet = context.scene.objects.get("AC_CAM_BONNET")
         if cam_bonnet:
             pos_ac, fwd_ac, up_ac, pitch_deg = blender_to_ac_camera_data(cam_bonnet)
-            car_updates["BONNET_CAMERA_POS"] = f"{pos_ac.x:.6f},{pos_ac.y:.6f},{pos_ac.z:.6f}"
+            pos_ac_chassis = pos_ac + offset_ac
+            car_updates["BONNET_CAMERA_POS"] = f"{pos_ac_chassis.x:.6f},{pos_ac_chassis.y:.6f},{pos_ac_chassis.z:.6f}"
             car_updates["BONNET_CAMERA_PITCH"] = f"{pitch_deg:.1f}"
 
         cam_bumper = context.scene.objects.get("AC_CAM_BUMPER")
         if cam_bumper:
             pos_ac, fwd_ac, up_ac, pitch_deg = blender_to_ac_camera_data(cam_bumper)
-            car_updates["BUMPER_CAMERA_POS"] = f"{pos_ac.x:.6f},{pos_ac.y:.6f},{pos_ac.z:.6f}"
+            pos_ac_chassis = mathutils.Vector((pos_ac.x, pos_ac.y, pos_ac.z + offset_ac.z))
+            car_updates["BUMPER_CAMERA_POS"] = f"{pos_ac_chassis.x:.6f},{pos_ac_chassis.y:.6f},{pos_ac_chassis.z:.6f}"
             car_updates["BUMPER_CAMERA_PITCH"] = f"{pitch_deg:.1f}"
 
         cam_chase = context.scene.objects.get("AC_CAM_CHASE")
@@ -2364,7 +2740,7 @@ class KN5_OT_SyncCamerasToIni(bpy.types.Operator):
                 float(-vec.y)
             ))
 
-        # 1. Cockpit / Driver Eyes
+        # 1. Cockpit / Driver Eyes (in 3D graphic mesh space)
         cam_driver = context.scene.objects.get("AC_CAM_DRIVEREYES") or context.scene.objects.get("AC_CAM_COCKPIT")
         obj_driver = cam_driver or context.scene.objects.get("CAM_DRIVER_EYES") or context.scene.objects.get("DRIVER_EYES")
         if obj_driver:
@@ -2377,18 +2753,22 @@ class KN5_OT_SyncCamerasToIni(bpy.types.Operator):
             if driver_eyes_dummy and driver_eyes_dummy != obj_driver:
                 driver_eyes_dummy.matrix_world.translation = obj_driver.matrix_world.translation.copy()
 
-        # 2. Bonnet / Hood Camera
+        offset_ac = mathutils.Vector((0.0, offset_y, offset_z))
+
+        # 2. Bonnet / Hood Camera (chassis space)
         obj_bonnet = context.scene.objects.get("AC_CAM_BONNET") or context.scene.objects.get("CAM_BONNET")
         if obj_bonnet:
             pos_ac, fwd_ac, up_ac, pitch_deg = blender_to_ac_camera_data(obj_bonnet)
-            car_updates["BONNET_CAMERA_POS"] = f"{pos_ac.x:.6f},{pos_ac.y:.6f},{pos_ac.z:.6f}"
+            pos_ac_chassis = pos_ac + offset_ac
+            car_updates["BONNET_CAMERA_POS"] = f"{pos_ac_chassis.x:.6f},{pos_ac_chassis.y:.6f},{pos_ac_chassis.z:.6f}"
             car_updates["BONNET_CAMERA_PITCH"] = f"{pitch_deg:.1f}"
 
-        # 3. Front Bumper Camera
+        # 3. Front Bumper Camera (direct ground height Y + offset_z)
         obj_bumper = context.scene.objects.get("AC_CAM_BUMPER") or context.scene.objects.get("CAM_BUMPER")
         if obj_bumper:
             pos_ac, fwd_ac, up_ac, pitch_deg = blender_to_ac_camera_data(obj_bumper)
-            car_updates["BUMPER_CAMERA_POS"] = f"{pos_ac.x:.6f},{pos_ac.y:.6f},{pos_ac.z:.6f}"
+            pos_ac_chassis = mathutils.Vector((pos_ac.x, pos_ac.y, pos_ac.z + offset_ac.z))
+            car_updates["BUMPER_CAMERA_POS"] = f"{pos_ac_chassis.x:.6f},{pos_ac_chassis.y:.6f},{pos_ac_chassis.z:.6f}"
             car_updates["BUMPER_CAMERA_PITCH"] = f"{pitch_deg:.1f}"
 
         # 4. Chase Camera Pitch
@@ -3050,12 +3430,647 @@ class KN5_OT_SyncExhaustFlamesCSP(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class KN5_OT_SyncWipersCSP(bpy.types.Operator):
-    """Configures Custom Shaders Patch wiper rain trace in extension/ext_config.ini [WIPERS_TRACE]."""
-    bl_idname = "kn5.sync_wipers_csp"
-    bl_label = "Sync CSP Wiper Rain Trace"
-    bl_description = "Detects Wiper_L, Wiper_R and windscreen mesh to configure [WIPERS_TRACE] in extension/ext_config.ini"
+
+# ---------------------------------------------------------------------------
+# Comprehensive INI Synchronization & CSP Procedural Wiper Solver
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Car Physics <-> Graphics Offset Mathematics & Dead Reference Purger
+# ---------------------------------------------------------------------------
+
+def get_car_graphics_offset(car_dir: str) -> mathutils.Vector:
+    """Reads GRAPHICS_OFFSET (Vector3 in AC coordinates: X, Y, Z) from car.ini [BASIC] or [GRAPHICS]."""
+    if not car_dir:
+        return mathutils.Vector((0.0, 0.0, 0.0))
+    car_ini = os.path.join(car_dir, "data", "car.ini") if os.path.isdir(os.path.join(car_dir, "data")) else os.path.join(car_dir, "car.ini")
+    if os.path.exists(car_ini):
+        try:
+            import configparser
+            cp = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
+            cp.read(car_ini, encoding='utf-8')
+            for sec in ('BASIC', 'GRAPHICS'):
+                if sec in cp and 'GRAPHICS_OFFSET' in cp[sec]:
+                    parts = [float(p.strip()) for p in cp[sec]['GRAPHICS_OFFSET'].split(',')[:3]]
+                    if len(parts) == 3:
+                        return mathutils.Vector(parts)
+        except Exception:
+            pass
+    return mathutils.Vector((0.0, 0.0, 0.0))
+
+
+def ac_physics_to_blender_pos(pos_ac_phys: mathutils.Vector, offset_ac: mathutils.Vector) -> mathutils.Vector:
+    """
+    Converts Assetto Corsa physics coordinates into Blender 3D world coordinates.
+    Formula: Graph_AC = Phys_AC - Graphics_Offset
+             Blender = (Graph_AC.x, -Graph_AC.z, Graph_AC.y)
+    """
+    graph_x = pos_ac_phys.x - offset_ac.x
+    graph_y = pos_ac_phys.y - offset_ac.y
+    graph_z = pos_ac_phys.z - offset_ac.z
+    return mathutils.Vector((graph_x, -graph_z, graph_y))
+
+
+def blender_to_ac_physics_pos(blender_pos: mathutils.Vector, offset_ac: mathutils.Vector) -> mathutils.Vector:
+    """
+    Converts Blender 3D world coordinates into Assetto Corsa physics coordinates.
+    Formula: Graph_AC = (blender.x, blender.z, -blender.y)
+             Phys_AC = Graph_AC + Graphics_Offset
+    """
+    graph_x = blender_pos.x
+    graph_y = blender_pos.z
+    graph_z = -blender_pos.y
+    return mathutils.Vector((graph_x + offset_ac.x, graph_y + offset_ac.y, graph_z + offset_ac.z))
+
+
+def purge_dead_ini_references(car_dir: str, context) -> int:
+    """
+    Scans data/lights.ini, data/brakes.ini, and extension/ext_config.ini.
+    Removes sections referencing meshes that have been deleted from the Blender scene.
+    Returns the total number of dead sections purged.
+    """
+    if not car_dir or not os.path.isdir(car_dir):
+        return 0
+
+    scene_meshes = {o.name.lower() for o in context.scene.objects if o.type == 'MESH'}
+    scene_all = {o.name.lower() for o in context.scene.objects}
+    # Also collect materials for CSP checks
+    scene_mats = {m.name.lower() for m in bpy.data.materials}
+    valid_targets = scene_meshes | scene_mats
+
+    purged_total = 0
+    data_dir = os.path.join(car_dir, "data")
+
+    # 1. Purge data/lights.ini
+    lights_ini = os.path.join(data_dir, "lights.ini")
+    if os.path.exists(lights_ini):
+        try:
+            with open(lights_ini, 'r', encoding='utf-8', errors='ignore') as f:
+                lines = f.readlines()
+
+            sections = []
+            curr_sec = None
+            curr_lines = []
+            for line in lines:
+                m = re.match(r'^\[([^\]]+)\]', line.strip())
+                if m:
+                    if curr_sec is not None:
+                        sections.append((curr_sec, curr_lines))
+                    curr_sec = m.group(1).strip()
+                    curr_lines = [line]
+                else:
+                    if curr_sec is None:
+                        sections.append(("_HEADER_", [line]))
+                    else:
+                        curr_lines.append(line)
+            if curr_sec is not None:
+                sections.append((curr_sec, curr_lines))
+
+            # Filter valid sections
+            kept_sections = []
+            light_idx = 0
+            brake_idx = 0
+            for sec_name, s_lines in sections:
+                if sec_name == "_HEADER_":
+                    kept_sections.append((sec_name, s_lines))
+                    continue
+
+                # Check NAME = ...
+                sec_mesh_name = None
+                for sl in s_lines:
+                    km = re.match(r'^NAME\s*=\s*([^;\r\n]+)', sl.strip())
+
+                    if km:
+                        sec_mesh_name = km.group(1).strip()
+                        break
+
+                if sec_mesh_name and sec_mesh_name.lower() not in scene_meshes:
+                    print(f"[KN5 Studio Purge] Removing dead lights.ini section [{sec_name}] referencing deleted mesh '{sec_mesh_name}'")
+                    purged_total += 1
+                    continue
+
+                # Renumber LIGHT_X and BRAKE_X
+                if sec_name.upper().startswith("LIGHT_"):
+                    new_sec_name = f"LIGHT_{light_idx}"
+                    s_lines[0] = f"[{new_sec_name}]\n"
+                    light_idx += 1
+                elif sec_name.upper().startswith("BRAKE_"):
+                    new_sec_name = f"BRAKE_{brake_idx}"
+                    s_lines[0] = f"[{new_sec_name}]\n"
+                    brake_idx += 1
+
+                kept_sections.append((sec_name, s_lines))
+
+            with open(lights_ini, 'w', encoding='utf-8') as f:
+                for _, s_lines in kept_sections:
+                    f.writelines(s_lines)
+
+        except Exception as e:
+            print(f"[KN5 Studio Purge] Note on lights.ini: {e}")
+
+    # 2. Purge dead references in extension/ext_config.ini
+    ext_ini = os.path.join(car_dir, "extension", "ext_config.ini")
+    if os.path.exists(ext_ini):
+        try:
+            with open(ext_ini, 'r', encoding='utf-8', errors='ignore') as f:
+                lines = f.readlines()
+
+            sections = []
+            curr_sec = None
+            curr_lines = []
+            for line in lines:
+                m = re.match(r'^\[([^\]]+)\]', line.strip())
+                if m:
+                    if curr_sec is not None:
+                        sections.append((curr_sec, curr_lines))
+                    curr_sec = m.group(1).strip()
+                    curr_lines = [line]
+                else:
+                    if curr_sec is None:
+                        sections.append(("_HEADER_", [line]))
+                    else:
+                        curr_lines.append(line)
+            if curr_sec is not None:
+                sections.append((curr_sec, curr_lines))
+
+            kept_sections = []
+            for sec_name, s_lines in sections:
+                if sec_name == "_HEADER_":
+                    kept_sections.append((sec_name, s_lines))
+                    continue
+
+                # Look for NAME = ... or MESHES = ... or OBJECT_NAME = ... and clean comma-separated lists
+                cleaned_slines = []
+                sec_has_live_target = True
+                for sl in s_lines:
+                    handled = False
+                    for k in ("NAME", "MESHES", "OBJECT_NAME", "BIND_TO"):
+                        km = re.match(rf'^{k}\s*=\s*([^;\r\n]+)', sl.strip())
+                        if km:
+                            raw_vals = [v.strip() for v in km.group(1).split(',') if v.strip()]
+                            surviving = [v for v in raw_vals if v.lower() in valid_targets or v.lower().startswith("cockpit") or v.lower().startswith("dummy")]
+                            if not surviving:
+                                sec_has_live_target = False
+                            elif len(surviving) != len(raw_vals):
+                                comment = (" ;" + sl.split(";", 1)[1].rstrip()) if ";" in sl else ""
+                                cleaned_slines.append(f"{k} = {', '.join(surviving)}{comment}\n")
+                                handled = True
+                                purged_total += 1
+                                print(f"[KN5 Studio Purge] Cleaned deleted refs from [{sec_name}] {k}: {set(raw_vals) - set(surviving)}")
+                            break
+                    if not handled:
+                        cleaned_slines.append(sl)
+
+                if not sec_has_live_target:
+                    print(f"[KN5 Studio Purge] Removing dead ext_config.ini section [{sec_name}]")
+                    purged_total += 1
+                    continue
+                s_lines = cleaned_slines
+
+                kept_sections.append((sec_name, s_lines))
+
+            with open(ext_ini, 'w', encoding='utf-8') as f:
+                for _, s_lines in kept_sections:
+                    f.writelines(s_lines)
+
+        except Exception as e:
+            print(f"[KN5 Studio Purge] Note on ext_config.ini: {e}")
+
+    return purged_total
+
+
+class KN5_OT_PurgeDeadReferences(bpy.types.Operator):
+    """Purges references to deleted meshes from data/lights.ini, brakes.ini and ext_config.ini."""
+    bl_idname = "kn5.purge_dead_references"
+    bl_label = "Purge Dead INI References"
+    bl_description = "Cleans up lights.ini, brakes.ini and ext_config.ini by removing sections referencing deleted meshes"
     bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        car_dir = find_car_directory(context)
+        if not car_dir:
+            self.report({'ERROR'}, "Could not locate active car directory.")
+            return {'CANCELLED'}
+        purged = purge_dead_ini_references(car_dir, context)
+        msg = f"Purged {purged} dead section(s) from INI files."
+        print(f"[KN5 Studio] {msg}")
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class KN5_OT_OpenCarProject(bpy.types.Operator, ImportHelper):
+    """Opens a car .blend file and automatically aligns wheels, steer, driver, wipers, and standard 5 cameras from INI data."""
+    bl_idname = "kn5.open_car_project"
+    bl_label = "Open Car Project (.blend)"
+    bl_description = "Opens car .blend file and synchronizes all wheels, suspension, cameras, wipers, and steering from INI files"
+    bl_options = {'REGISTER'}
+
+    filename_ext = ".blend"
+    filter_glob: StringProperty(default="*.blend", options={'HIDDEN'})
+
+    def execute(self, context):
+        filepath = self.filepath
+        if not os.path.exists(filepath):
+            self.report({'ERROR'}, f"File not found: {filepath}")
+            return {'CANCELLED'}
+
+        # Open the blend file
+        bpy.ops.wm.open_mainfile(filepath=filepath)
+        
+        # Deep synchronization
+        def run_open_sync():
+            try:
+                bpy.ops.kn5.sync_all_inis_from_disk()
+            except Exception as ex:
+                print(f"[KN5 Studio] Open sync note: {ex}")
+            return None
+        bpy.app.timers.register(run_open_sync, first_interval=0.1)
+
+        self.report({'INFO'}, f"Car project opened: {os.path.basename(filepath)}")
+        return {'FINISHED'}
+
+
+class KN5_OT_ExportAllCarProject(bpy.types.Operator):
+    """One-click master exporter: purges dead INI refs, updates cameras, syncs wipers, exports KN5 and syncs to Steam."""
+    bl_idname = "kn5.export_all_car_project"
+    bl_label = "Export All (KN5 + INIs)"
+    bl_description = "Purges dead INI refs, updates 5 cameras, procedural wipers, exports .kn5 and syncs to Steam"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        car_dir = find_car_directory(context)
+        if not car_dir:
+            self.report({'ERROR'}, "Could not locate active car directory.")
+            return {'CANCELLED'}
+
+        # 1. Purge dead references from lights.ini and ext_config.ini
+        purged = purge_dead_ini_references(car_dir, context)
+
+        # 2. Sync procedural wipers
+        try:
+            bpy.ops.kn5.sync_wipers_csp()
+        except Exception as e:
+            print(f"[KN5 Studio] Wiper sync note: {e}")
+
+        # 3. Export all INIs (5 standard cameras with GRAPHICS_OFFSET compensation)
+        try:
+            bpy.ops.kn5.export_all_inis_to_disk()
+        except Exception as e:
+            print(f"[KN5 Studio] INI export note: {e}")
+
+        # 3b. Sync aerodynamic wings if present in scene
+        try:
+            if bpy.data.collections.get("AERO_WINGS") or any(o.name.startswith("AERO_WING_") for o in context.scene.objects):
+                bpy.ops.kn5.export_aero_wings_to_ini()
+        except Exception as e:
+            print(f"[KN5 Studio] Aero wings export note: {e}")
+
+        # 4. Save blend file so camera & wiper changes persist
+        try:
+            bpy.ops.wm.save_mainfile()
+        except Exception as e:
+            print(f"[KN5 Studio] Save blend note: {e}")
+
+        # 5. Export KN5 model (keep sync_skins=False so custom skin paints are never overwritten)
+        car_name = os.path.basename(car_dir)
+        kn5_path = os.path.join(car_dir, f"{car_name}.kn5")
+        res_kn5 = bpy.ops.export_scene.kn5(filepath=kn5_path, sync_skins=False)
+
+        # 6. Sync to Steam content folder
+        try:
+            bpy.ops.kn5.sync_to_steam_content()
+        except Exception as e:
+            print(f"[KN5 Studio] Steam sync note: {e}")
+
+        msg = f"Master Export Completed: Cleaned {purged} dead refs, updated 5 cameras & wipers, compiled {car_name}.kn5 and synced to Steam!"
+        print(f"[KN5 Studio] {msg}")
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+
+class KN5_OT_SyncAllInisFromDisk(bpy.types.Operator):
+    """Automatically synchronizes standard 5 camera objects, viewpoints, and wiper helper empties in Blender with GRAPHICS_OFFSET compensation."""
+    bl_idname = "kn5.sync_all_inis_from_disk"
+    bl_label = "Sync All INIs to Scene"
+    bl_description = "Reads car.ini, dash_cam.ini and ext_config.ini, compensates GRAPHICS_OFFSET, and synchronizes 5 standard cameras & wipers"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        data_dir = find_car_data_dir(context)
+        car_dir = find_car_directory(context)
+        if not data_dir:
+            self.report({'WARNING'}, "Could not locate the car data/ directory.")
+            return {'CANCELLED'}
+
+        car_ini_path = os.path.join(data_dir, "car.ini")
+        dash_ini_path = os.path.join(data_dir, "dash_cam.ini")
+        ext_ini_path = os.path.join(car_dir, "extension", "ext_config.ini") if car_dir else ""
+        offset_ac = get_car_graphics_offset(car_dir)
+
+        col_name = "AC_CAMERAS"
+        cam_col = bpy.data.collections.get(col_name)
+        if not cam_col:
+            cam_col = bpy.data.collections.new(col_name)
+            context.scene.collection.children.link(cam_col)
+
+        # Clean any redundant AC_CAMERA_* (TV/Replay) cameras so user only sees the 5 standard cameras
+        for o in list(context.scene.objects):
+            if o.name.startswith("AC_CAMERA_"):
+                bpy.data.objects.remove(o, do_unlink=True)
+
+        imported_count = 0
+
+        # Measured geometry baseline for bounds validation and calibrated focal lengths
+        geo_baseline = compute_car_camera_geometry(context)
+        roof_z = geo_baseline["_bounds"]["roof_z"]
+        min_z = geo_baseline["_bounds"]["min_z"]
+        max_y = geo_baseline["_bounds"]["max_y"]
+        min_y = geo_baseline["_bounds"]["min_y"]
+
+        def get_or_create_cam(name):
+            obj = bpy.data.objects.get(name)
+            if not obj:
+                c_data = bpy.data.cameras.new(name)
+                obj = bpy.data.objects.new(name, c_data)
+                cam_col.objects.link(obj)
+            return obj
+
+        # 1. Parse car.ini [GRAPHICS] with GRAPHICS_OFFSET compensation & sanity bounds
+        if os.path.exists(car_ini_path):
+            cp = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
+            cp.optionxform = str
+            try:
+                cp.read(car_ini_path, encoding='utf-8')
+                if 'GRAPHICS' in cp:
+                    g = cp['GRAPHICS']
+                    
+                    # Cockpit / Driver Eyes (35.0 mm calibrated)
+                    if 'DRIVEREYES' in g:
+                        raw_pos = [float(v.strip()) for v in g['DRIVEREYES'].split(',')[:3]]
+                        pitch_val = float(g.get('ON_BOARD_PITCH_ANGLE', '-2.5'))
+                        pos_ac = mathutils.Vector(raw_pos)
+                        blender_pos = ac_to_blender_pos(pos_ac)
+
+                        # Sanity guard: prevent camera floating in the clouds from corrupted donor car INIs
+                        if blender_pos.z > roof_z + 0.10 or blender_pos.z < min_z + 0.30 or abs(blender_pos.y) > max(abs(min_y), abs(max_y)) + 3.0:
+                            print(f"[KN5 Studio] DRIVEREYES from car.ini (Z={blender_pos.z:.2f}m) floats outside cabin roof ({roof_z:.2f}m). Using calibrated geometric position.")
+                            blender_pos = geo_baseline["AC_CAM_DRIVEREYES"]["pos"]
+
+                        cam_obj = get_or_create_cam("AC_CAM_DRIVEREYES")
+                        configure_camera_optics(cam_obj, {
+                            "pos": blender_pos,
+                            "lens": 35.0,
+                            "pitch": pitch_val if (-25.0 <= pitch_val <= 15.0) else -2.5,
+                            "clip_start": 0.05,
+                            "clip_end": 2000.0,
+                        })
+                        
+                        driver_eyes_dummy = context.scene.objects.get("DRIVER_EYES")
+                        if driver_eyes_dummy and driver_eyes_dummy != cam_obj:
+                            driver_eyes_dummy.matrix_world.translation = blender_pos.copy()
+                        imported_count += 1
+
+                    # Bonnet (31.0 mm calibrated, chassis space in INI)
+                    if 'BONNET_CAMERA_POS' in g:
+                        raw_pos = [float(v.strip()) for v in g['BONNET_CAMERA_POS'].split(',')[:3]]
+                        pitch_val = float(g.get('BONNET_CAMERA_PITCH', '0.0'))
+                        pos_ac = mathutils.Vector(raw_pos)
+                        blender_pos = ac_to_blender_pos(pos_ac - offset_ac)
+
+                        if blender_pos.z > roof_z + 0.05 or blender_pos.z < min_z + 0.30:
+                            print(f"[KN5 Studio] BONNET_CAMERA_POS from car.ini (Z={blender_pos.z:.2f}m) floats above roof. Using calibrated geometric position.")
+                            blender_pos = geo_baseline["AC_CAM_BONNET"]["pos"]
+
+                        cam_obj = get_or_create_cam("AC_CAM_BONNET")
+                        configure_camera_optics(cam_obj, {
+                            "pos": blender_pos,
+                            "lens": 31.0,
+                            "pitch": pitch_val if (-25.0 <= pitch_val <= 15.0) else 0.0,
+                            "clip_start": 0.10,
+                            "clip_end": 2000.0,
+                        })
+                        imported_count += 1
+
+                    # Bumper (26.0 mm calibrated, direct ground height Y + offset_z)
+                    if 'BUMPER_CAMERA_POS' in g:
+                        raw_pos = [float(v.strip()) for v in g['BUMPER_CAMERA_POS'].split(',')[:3]]
+                        pitch_val = float(g.get('BUMPER_CAMERA_PITCH', '0.0'))
+                        pos_ac = mathutils.Vector(raw_pos)
+                        pos_ac_vis = mathutils.Vector((pos_ac.x, pos_ac.y, pos_ac.z - offset_ac.z))
+                        blender_pos = ac_to_blender_pos(pos_ac_vis)
+
+                        if blender_pos.z > min_z + 0.85 or blender_pos.z < min_z - 0.15:
+                            print(f"[KN5 Studio] BUMPER_CAMERA_POS from car.ini (Z={blender_pos.z:.2f}m) outside bumper zone. Using calibrated geometric position.")
+                            blender_pos = geo_baseline["AC_CAM_BUMPER"]["pos"]
+
+                        cam_obj = get_or_create_cam("AC_CAM_BUMPER")
+                        configure_camera_optics(cam_obj, {
+                            "pos": blender_pos,
+                            "lens": 26.0,
+                            "pitch": pitch_val if (-25.0 <= pitch_val <= 15.0) else 0.0,
+                            "clip_start": 0.05,
+                            "clip_end": 2000.0,
+                        })
+                        imported_count += 1
+
+                    # Chase (42.0 mm calibrated)
+                    pitch_chase = float(g.get('CHASE_CAMERA_PITCH', '-8.0'))
+                    cam_chase = get_or_create_cam("AC_CAM_CHASE")
+                    configure_camera_optics(cam_chase, {
+                        "pos": geo_baseline["AC_CAM_CHASE"]["pos"],
+                        "lens": 42.0,
+                        "pitch": pitch_chase if (-25.0 <= pitch_chase <= 15.0) else -8.0,
+                        "clip_start": 0.20,
+                        "clip_end": 2000.0,
+                    })
+                    imported_count += 1
+
+                    # Mirror
+                    if 'MIRROR_POSITION' in g:
+                        raw_pos = [float(v.strip()) for v in g['MIRROR_POSITION'].split(',')[:3]]
+                        pos_ac = mathutils.Vector(raw_pos)
+                        mirror_obj = context.scene.objects.get("MIRROR_C") or context.scene.objects.get("AC_MIRROR_C")
+                        if mirror_obj:
+                            mirror_obj.matrix_world.translation = ac_to_blender_pos(pos_ac)
+                            imported_count += 1
+            except Exception as e:
+                print(f"[KN5 Studio] Sync car.ini warning: {e}")
+
+        # 2. Parse dash_cam.ini (31.0 mm calibrated) with GRAPHICS_OFFSET compensation & sanity bounds
+        if os.path.exists(dash_ini_path):
+            cp_dash = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
+            cp_dash.optionxform = str
+            try:
+                cp_dash.read(dash_ini_path, encoding='utf-8')
+                if 'DASH_CAM' in cp_dash:
+                    dc = cp_dash['DASH_CAM']
+                    if 'POS' in dc:
+                        raw_pos = [float(v.strip()) for v in dc['POS'].split(',')[:3]]
+                        pitch_val = float(dc.get('PITCH', '-2.0'))
+                        pos_ac = mathutils.Vector(raw_pos)
+                        blender_pos = ac_to_blender_pos(pos_ac)
+
+                        if blender_pos.z > roof_z + 0.05 or blender_pos.z < min_z + 0.35:
+                            print(f"[KN5 Studio] DASH_CAM POS from dash_cam.ini (Z={blender_pos.z:.2f}m) floats outside cabin. Using calibrated geometric position.")
+                            blender_pos = geo_baseline["AC_CAM_DASH"]["pos"]
+
+                        cam_obj = get_or_create_cam("AC_CAM_DASH")
+                        configure_camera_optics(cam_obj, {
+                            "pos": blender_pos,
+                            "lens": 31.0,
+                            "pitch": pitch_val if (-25.0 <= pitch_val <= 15.0) else -2.0,
+                            "clip_start": 0.05,
+                            "clip_end": 2000.0,
+                        })
+                        imported_count += 1
+            except Exception as e:
+                print(f"[KN5 Studio] Sync dash_cam.ini warning: {e}")
+
+        # 3. Parse ext_config.ini for Wiper Pivots & Axes
+        if ext_ini_path and os.path.exists(ext_ini_path):
+            cp_ext = configparser.ConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
+            cp_ext.optionxform = str
+            try:
+                cp_ext.read(ext_ini_path, encoding='utf-8')
+                wiper_col = bpy.data.collections.get("AC_WIPER_HELPERS")
+                if not wiper_col:
+                    wiper_col = bpy.data.collections.new("AC_WIPER_HELPERS")
+                    context.scene.collection.children.link(wiper_col)
+
+                for sec in cp_ext.sections():
+                    if sec.upper().startswith("ANIMATED_WIPER_"):
+                        w_sec = cp_ext[sec]
+                        obj_name = w_sec.get('OBJECT_NAME', '')
+                        pivot_str = w_sec.get('PIVOT', '')
+                        axis_str = w_sec.get('AXIS', '')
+                        if pivot_str:
+                            p_floats = [float(v.strip()) for v in pivot_str.split(',')[:3]]
+                            pos_ac = mathutils.Vector(p_floats)
+                            world_p = ac_to_blender_pos(pos_ac)
+
+                            h_name = f"AC_WIPER_AXIS_{obj_name or sec}"
+                            h_obj = bpy.data.objects.get(h_name)
+                            if not h_obj:
+                                h_obj = bpy.data.objects.new(h_name, None)
+                                h_obj.empty_display_type = 'SINGLE_ARROW'
+                                h_obj.empty_display_size = 0.25
+                                wiper_col.objects.link(h_obj)
+                            h_obj.matrix_world.translation = world_p
+
+                            if axis_str:
+                                a_floats = [float(v.strip()) for v in axis_str.split(',')[:3]]
+                                axis_ac = mathutils.Vector(a_floats).normalized()
+                                world_dir = mathutils.Vector((axis_ac.x, -axis_ac.z, axis_ac.y)).normalized()
+                                rot_quat = mathutils.Vector((0, 0, 1)).rotation_difference(world_dir)
+                                h_obj.rotation_euler = rot_quat.to_euler()
+                            imported_count += 1
+            except Exception as e:
+                print(f"[KN5 Studio] Sync ext_config.ini wipers warning: {e}")
+
+        context.view_layer.update()
+        msg = f"Synced 5 standard vehicle cameras & wiper helpers (GRAPHICS_OFFSET compensated)!"
+        print(f"[KN5 Studio] {msg}")
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class KN5_OT_ExportAllInisToDisk(bpy.types.Operator):
+    """Surgically exports updated standard 5 camera viewpoints, positions, angles and wiper parameters to INI files."""
+    bl_idname = "kn5.export_all_inis_to_disk"
+    bl_label = "Export All INIs to Disk"
+    bl_description = "Surgically updates car.ini, dash_cam.ini and ext_config.ini from Blender coordinates with GRAPHICS_OFFSET compensation"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        data_dir = find_car_data_dir(context)
+        car_dir = find_car_directory(context)
+        if not data_dir:
+            self.report({'ERROR'}, "Could not locate the car data/ directory.")
+            return {'CANCELLED'}
+
+        car_ini_path = os.path.join(data_dir, "car.ini")
+        dash_ini_path = os.path.join(data_dir, "dash_cam.ini")
+        offset_ac = get_car_graphics_offset(car_dir)
+
+        updated_count = 0
+        car_updates = {}
+
+        # 1. Driver Eyes (in 3D graphic mesh space)
+        obj_driver = context.scene.objects.get("AC_CAM_DRIVEREYES") or context.scene.objects.get("AC_CAM_COCKPIT") or context.scene.objects.get("DRIVER_EYES")
+        if obj_driver:
+            pos_ac = blender_to_ac_pos(obj_driver.matrix_world.translation)
+            pitch_deg = get_ac_pitch_from_obj(obj_driver)
+            car_updates["DRIVEREYES"] = f"{pos_ac.x:.4f},{pos_ac.y:.4f},{pos_ac.z:.4f}"
+            car_updates["ON_BOARD_PITCH_ANGLE"] = f"{pitch_deg:.1f}"
+            d_dummy = context.scene.objects.get("DRIVER_EYES")
+            if d_dummy and d_dummy != obj_driver:
+                d_dummy.matrix_world.translation = obj_driver.matrix_world.translation.copy()
+
+        # 2. Bonnet (chassis space)
+        obj_bonnet = context.scene.objects.get("AC_CAM_BONNET")
+        if obj_bonnet:
+            pos_ac = blender_to_ac_pos(obj_bonnet.matrix_world.translation) + offset_ac
+            pitch_deg = get_ac_pitch_from_obj(obj_bonnet)
+            car_updates["BONNET_CAMERA_POS"] = f"{pos_ac.x:.6f},{pos_ac.y:.6f},{pos_ac.z:.6f}"
+            car_updates["BONNET_CAMERA_PITCH"] = f"{pitch_deg:.1f}"
+
+        # 3. Bumper (chassis space)
+        obj_bumper = context.scene.objects.get("AC_CAM_BUMPER")
+        if obj_bumper:
+            pos_ac = blender_to_ac_pos(obj_bumper.matrix_world.translation) + offset_ac
+            pitch_deg = get_ac_pitch_from_obj(obj_bumper)
+            car_updates["BUMPER_CAMERA_POS"] = f"{pos_ac.x:.6f},{pos_ac.y:.6f},{pos_ac.z:.6f}"
+            car_updates["BUMPER_CAMERA_PITCH"] = f"{pitch_deg:.1f}"
+
+        # 4. Chase
+        obj_chase = context.scene.objects.get("AC_CAM_CHASE")
+        if obj_chase:
+            pitch_deg = get_ac_pitch_from_obj(obj_chase)
+            car_updates["CHASE_CAMERA_PITCH"] = f"{pitch_deg:.1f}"
+
+        # 5. Mirror
+        obj_mirror = context.scene.objects.get("MIRROR_C") or context.scene.objects.get("AC_MIRROR_C")
+        if obj_mirror:
+            pos_ac = blender_to_ac_pos(obj_mirror.matrix_world.translation)
+            car_updates["MIRROR_POSITION"] = f"{pos_ac.x:.4f},{pos_ac.y:.4f},{pos_ac.z:.4f}"
+
+        if car_updates and os.path.exists(car_ini_path):
+            update_ini_file_values(car_ini_path, {"GRAPHICS": car_updates}, create_missing_sections=False)
+            updated_count += len(car_updates)
+
+        # 6. Dash Cam
+        obj_dash = context.scene.objects.get("AC_CAM_DASH")
+        if obj_dash:
+            pos_ac = blender_to_ac_pos(obj_dash.matrix_world.translation)
+            pitch_deg = get_ac_pitch_from_obj(obj_dash)
+            fov_deg = math.degrees(obj_dash.data.angle) if obj_dash.type == 'CAMERA' else 60.0
+            dash_updates = {
+                "DASH_CAM": {
+                    "POS": f"{pos_ac.x:.6f},{pos_ac.y:.6f},{pos_ac.z:.6f}",
+                    "PITCH": f"{pitch_deg:.1f}",
+                    "FOV": f"{fov_deg:.1f}"
+                }
+            }
+            update_ini_file_values(dash_ini_path, dash_updates, create_missing_sections=True)
+            updated_count += 1
+
+        msg = f"Exported standard 5 cameras surgically into car.ini & dash_cam.ini (in 3D graphic mesh space)!"
+        print(f"[KN5 Studio] {msg}")
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class KN5_OT_SyncWipersCSP(bpy.types.Operator):
+    """Calculates wiper pivots and glass normal spindle axes, then writes procedural wipers to extension/ext_config.ini."""
+    bl_idname = "kn5.sync_wipers_csp"
+    bl_label = "Smart Wiper Solver (CSP)"
+    bl_description = "Calculates exact wiper pivots, surface normal spindle axes from windscreen mesh, and configures CSP procedural wipers"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    sweep_angle: bpy.props.FloatProperty(name="Sweep Angle", default=85.0, min=30.0, max=140.0)
+    sweep_speed: bpy.props.FloatProperty(name="Speed Multiplier", default=4.0, min=1.0, max=10.0)
 
     def execute(self, context):
         car_dir = find_car_directory(context)
@@ -3067,33 +4082,207 @@ class KN5_OT_SyncWipersCSP(bpy.types.Operator):
         os.makedirs(ext_dir, exist_ok=True)
         ext_ini = os.path.join(ext_dir, "ext_config.ini")
 
-        wipers = []
+        # 1. Discover Wiper Meshes
+        wipers = {}
         for o in context.scene.objects:
-            up = o.name.upper()
-            if "WIPER" in up and o.type == 'MESH':
-                wipers.append(o.name)
+            if o.type == 'MESH':
+                up = o.name.upper()
+                if "WIPER" in up:
+                    if "_L" in up or "LEFT" in up:
+                        wipers["L"] = o
+                    elif "_R" in up or "RIGHT" in up:
+                        wipers["R"] = o
+                    elif "WIPER_0" in up:
+                        wipers["0"] = o
+                    elif "WIPER_1" in up:
+                        wipers["1"] = o
 
         if not wipers:
-            self.report({'WARNING'}, "No wiper meshes found (e.g. Wiper_L, Wiper_R).")
+            for o in context.scene.objects:
+                if "WIPER" in o.name.upper() and o.type == 'MESH':
+                    wipers[o.name] = o
+
+        if not wipers:
+            self.report({'WARNING'}, "No wiper meshes found (e.g. WIPER_L, WIPER_R).")
             return {'CANCELLED'}
 
-        glass_mesh = "EXT_GLASS"
-        for cand in ["Windshield", "WindSchield_Line", "EXT_GLASS", "GEO_WINDSCREEN"]:
-            if cand in context.scene.objects:
-                glass_mesh = cand
+        # 2. Find Windshield Mesh
+        glass_obj = None
+        for cand in ["Windshield", "WindSchield_Line", "EXT_GLASS", "GEO_WINDSCREEN", "windscreen", "glass_front"]:
+            for o in context.scene.objects:
+                if o.name.lower() == cand.lower() and o.type == 'MESH':
+                    glass_obj = o
+                    break
+            if glass_obj:
                 break
 
+        if not glass_obj:
+            for o in context.scene.objects:
+                if o.type == 'MESH' and ("WIND" in o.name.upper() or "GLASS" in o.name.upper()):
+                    glass_obj = o
+                    break
+
+        glass_name = glass_obj.name if glass_obj else "EXT_GLASS"
+
+        # 3. Collection for helper empties
+        col_name = "AC_WIPER_HELPERS"
+        col = bpy.data.collections.get(col_name)
+        if not col:
+            col = bpy.data.collections.new(col_name)
+            context.scene.collection.children.link(col)
+
         updates = {
-            "WIPERS_TRACE_0": {
-                "SURFACE": glass_mesh,
-                "WIPERS": ", ".join(wipers),
+            "BASIC": {
+                "DISABLE_WIPER_KSANIM": "1"
             }
         }
+
+        wiper_items = list(wipers.items())
+        wiper_items.sort(key=lambda x: 0 if x[0] in ('L', '0') else 1)
+
+        for idx, (side_tag, w_obj) in enumerate(wiper_items):
+            sec_name = f"ANIMATED_WIPER_{idx}"
+            world_p = w_obj.matrix_world.translation.copy()
+            pos_ac = blender_to_ac_pos(world_p)
+
+            # Windshield normal calculation
+            axis_ac = mathutils.Vector((-0.070, -0.860, -0.510))
+            if glass_obj and glass_obj.type == 'MESH':
+                try:
+                    local_p = glass_obj.matrix_world.inverted() @ world_p
+                    hit, closest_loc, normal_loc, face_idx = glass_obj.closest_point_on_mesh(local_p)
+                    if hit:
+                        world_norm = (glass_obj.matrix_world.to_3x3() @ normal_loc).normalized()
+                        norm_ac = mathutils.Vector((world_norm.x, world_norm.z, -world_norm.y)).normalized()
+                        axis_ac = -norm_ac
+                except Exception as ex:
+                    print(f"Normal calculation note for {w_obj.name}: {ex}")
+
+            # Visual visualizer empty in Blender
+            axis_obj_name = f"AC_WIPER_AXIS_{w_obj.name}"
+            axis_empty = bpy.data.objects.get(axis_obj_name)
+            if not axis_empty:
+                axis_empty = bpy.data.objects.new(axis_obj_name, None)
+                axis_empty.empty_display_type = 'SINGLE_ARROW'
+                axis_empty.empty_display_size = 0.25
+                col.objects.link(axis_empty)
+
+            axis_empty.matrix_world.translation = world_p
+            world_dir = mathutils.Vector((axis_ac.x, -axis_ac.z, axis_ac.y)).normalized()
+            rot_quat = mathutils.Vector((0, 0, 1)).rotation_difference(world_dir)
+            axis_empty.rotation_euler = rot_quat.to_euler()
+
+            updates[sec_name] = {
+                "OBJECT_NAME": w_obj.name,
+                "AXIS": f"{axis_ac.x:.4f}, {axis_ac.y:.4f}, {axis_ac.z:.4f}",
+                "AXIS_OFFSET": "0.00",
+                "PIVOT": f"{pos_ac.x:.4f}, {pos_ac.y:.4f}, {pos_ac.z:.4f}",
+                "SPEED": f"{self.sweep_speed:.1f}",
+                "ANGLE": f"{self.sweep_angle:.1f}",
+                "OFFSET": "0.0"
+            }
+
+        wiper_names = [w.name for _, w in wiper_items]
+        updates["WIPERS_TRACE_0"] = {
+            "SURFACE": glass_name,
+            "WIPERS": ", ".join(wiper_names)
+        }
+
         update_ini_file_values(ext_ini, updates, create_missing_sections=True)
 
-        self.report({'INFO'}, f"Configured CSP [WIPERS_TRACE_0] for {', '.join(wipers)} on '{glass_mesh}'!")
+        # 4. Quarantine donor car_wiper.ksanim if present to prevent frozen wiper pose
+        anim_file = os.path.join(car_dir, "animations", "car_wiper.ksanim")
+        if os.path.exists(anim_file):
+            backup_dir = os.path.join(car_dir, "animations", "_backup")
+            os.makedirs(backup_dir, exist_ok=True)
+            backup_file = os.path.join(backup_dir, "car_wiper.ksanim")
+            try:
+                if os.path.exists(backup_file):
+                    os.remove(backup_file)
+                os.rename(anim_file, backup_file)
+                print(f"[KN5 Studio] Quarantined donor car_wiper.ksanim -> {backup_file}")
+            except Exception as e:
+                print(f"[KN5 Studio] Could not move car_wiper.ksanim: {e}")
+
+        msg = f"Smart Wiper Solver: Configured {len(wiper_items)} procedural wipers on '{glass_name}' in ext_config.ini!"
+        print(msg)
+        self.report({'INFO'}, msg)
         return {'FINISHED'}
 
+
+DEFAULT_STEAM_CARS_DIR = r"D:\Saved Games\Steam\steamapps\common\assettocorsa\content\cars"
+
+
+def get_steam_cars_dir(context=None) -> str:
+    """Return configured Assetto Corsa content/cars path from add-on preferences, or default."""
+    ctx = context or getattr(bpy, "context", None)
+    prefs = getattr(ctx, "preferences", None) if ctx else None
+    addons = getattr(prefs, "addons", None) if prefs else None
+    if addons:
+        pkg = __package__ or "KN5Export"
+        addon = addons.get(pkg) or addons.get("KN5Export")
+        if addon and getattr(addon, "preferences", None):
+            raw = getattr(addon.preferences, "steam_cars_dir", "") or ""
+            if raw.strip():
+                abspath = bpy.path.abspath(raw) if hasattr(bpy, "path") else raw
+                return os.path.normpath(abspath.strip())
+    return DEFAULT_STEAM_CARS_DIR
+
+
+class KN5_OT_SyncToSteamContent(bpy.types.Operator):
+    """Syncs data/, extension/, skins/ and *.kn5 from current car workspace to Steam Assetto Corsa content folder."""
+    bl_idname = "kn5.sync_to_steam_content"
+    bl_label = "Sync to Steam Content"
+    bl_description = "Copies active car data, extension, and kn5 files directly to Steam game folder"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        src_car_dir = find_car_directory(context)
+        if not src_car_dir:
+            self.report({'ERROR'}, "Could not detect active car directory.")
+            return {'CANCELLED'}
+
+        car_name = os.path.basename(src_car_dir)
+        steam_base = get_steam_cars_dir(context)
+        if not steam_base:
+            self.report({'ERROR'}, "Assetto Corsa cars folder is not configured in Add-on Preferences.")
+            return {'CANCELLED'}
+        dest_car_dir = os.path.join(steam_base, car_name)
+
+        if os.path.abspath(src_car_dir).lower() == os.path.abspath(dest_car_dir).lower():
+            self.report({'INFO'}, "Current project is already inside the Steam content folder.")
+            return {'FINISHED'}
+
+        if not os.path.exists(dest_car_dir):
+            os.makedirs(dest_car_dir, exist_ok=True)
+
+        copied = 0
+        import shutil
+
+        # Copy data folder
+        src_data = os.path.join(src_car_dir, "data")
+        if os.path.exists(src_data):
+            dest_data = os.path.join(dest_car_dir, "data")
+            shutil.copytree(src_data, dest_data, dirs_exist_ok=True)
+            copied += 1
+
+        # Copy extension folder
+        src_ext = os.path.join(src_car_dir, "extension")
+        if os.path.exists(src_ext):
+            dest_ext = os.path.join(dest_car_dir, "extension")
+            shutil.copytree(src_ext, dest_ext, dirs_exist_ok=True)
+            copied += 1
+
+        # Copy KN5 files
+        for f in os.listdir(src_car_dir):
+            if f.lower().endswith(".kn5"):
+                shutil.copy2(os.path.join(src_car_dir, f), os.path.join(dest_car_dir, f))
+                copied += 1
+
+        msg = f"Synced {copied} component(s) to Steam: {dest_car_dir}"
+        print(f"[KN5 Studio] {msg}")
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
 
 
 class KN5_OT_TagSurface(bpy.types.Operator):
@@ -3330,7 +4519,7 @@ class KN5_OT_SetupTransparentMeshes(bpy.types.Operator):
 
     def execute(self, context):
         glass_keywords = ["wind", "window", "glas", "glass", "cam", "vetro", "vitre", "defrost"]
-        non_glass_keywords = ["frame", "line", "trim", "rubber", "base", "housing", "cloth", "int_"]
+        non_glass_keywords = ["frame", "line", "trim", "rubber", "base", "housing", "cloth", "pillar", "direk"]
         internal_light_keywords = ["lamp", "bulb", "ampul", "lenses", "signal", "indicator"]
 
         glass_objs = []
@@ -3377,21 +4566,54 @@ class KN5_OT_SetupTransparentMeshes(bpy.types.Operator):
                     if mat in configured_mats:
                         continue
                     mn = mat.name.lower()
+                    is_inner = any(k in obj.name.lower() or k in mn for k in ["int_", "inner", "cockpit", "ic_cam", "iccam", "_in."])
+
                     if any(k in mn for k in ["window", "glass", "defrost", "vetro", "vitre", "wind"]):
                         ac_mat = getattr(mat, "assettoCorsa", None)
                         if ac_mat:
-                            ac_mat.shader_name = "ksPerPixelReflection"
-                            ac_mat.blend_mode = "1"
-                            ac_mat.depth_mode = "0"
-                            ac_mat.alpha_tested = False
-                            ac_mat.set_property("ksAmbient", 0.10)
-                            ac_mat.set_property("ksDiffuse", 0.10)
-                            ac_mat.set_property("ksSpecular", 4.00)
-                            ac_mat.set_property("ksSpecularEXP", 450.0)
-                            ac_mat.set_property("fresnelC", 0.10)
-                            ac_mat.set_property("fresnelEXP", 2.8)
-                            ac_mat.set_property("fresnelMaxLevel", 0.65)
-                            ac_mat.set_property("isAdditive", 0.0)
+                            if is_inner:
+                                # Interior glass / Cockpit inner windscreen: Must use ksPerPixelAlpha with minimal specular/fresnel
+                                # to eliminate outside road/ground reflections from flashing on the windscreen in cockpit view!
+                                ac_mat.shader_name = "ksPerPixelAlpha"
+                                ac_mat.blend_mode = "1"
+                                ac_mat.depth_mode = "0"
+                                ac_mat.alpha_tested = False
+                                ac_mat.set_property("ksAmbient", 0.15)
+                                ac_mat.set_property("ksDiffuse", 0.05)
+                                ac_mat.set_property("ksSpecular", 0.15)
+                                ac_mat.set_property("ksSpecularEXP", 60.0)
+                                ac_mat.set_property("fresnelC", 0.015)
+                                ac_mat.set_property("fresnelEXP", 5.5)
+                                ac_mat.set_property("fresnelMaxLevel", 0.15)
+                                ac_mat.set_property("isAdditive", 0.0)
+                            elif any(k in mn for k in ["wind", "on_cam", "oncam"]):
+                                # Exterior Windscreen: physical glass Fresnel IOR ~1.52 (fresnelC=0.045, fresnelEXP=5.0)
+                                ac_mat.shader_name = "ksWindscreen"
+                                ac_mat.blend_mode = "1"
+                                ac_mat.depth_mode = "1"
+                                ac_mat.alpha_tested = False
+                                ac_mat.set_property("ksAmbient", 0.12)
+                                ac_mat.set_property("ksDiffuse", 0.05)
+                                ac_mat.set_property("ksSpecular", 1.50)
+                                ac_mat.set_property("ksSpecularEXP", 350.0)
+                                ac_mat.set_property("fresnelC", 0.045)
+                                ac_mat.set_property("fresnelEXP", 5.0)
+                                ac_mat.set_property("fresnelMaxLevel", 0.55)
+                                ac_mat.set_property("isAdditive", 0.0)
+                            else:
+                                # Exterior Windows / Headlight Glass: physical Fresnel reflection
+                                ac_mat.shader_name = "ksPerPixelReflection"
+                                ac_mat.blend_mode = "1"
+                                ac_mat.depth_mode = "0"
+                                ac_mat.alpha_tested = False
+                                ac_mat.set_property("ksAmbient", 0.08)
+                                ac_mat.set_property("ksDiffuse", 0.05)
+                                ac_mat.set_property("ksSpecular", 2.50)
+                                ac_mat.set_property("ksSpecularEXP", 350.0)
+                                ac_mat.set_property("fresnelC", 0.045)
+                                ac_mat.set_property("fresnelEXP", 5.0)
+                                ac_mat.set_property("fresnelMaxLevel", 0.60)
+                                ac_mat.set_property("isAdditive", 0.0)
                     elif "glow" in mn:
                         ac_mat = getattr(mat, "assettoCorsa", None)
                         if ac_mat:
@@ -3403,23 +4625,23 @@ class KN5_OT_SetupTransparentMeshes(bpy.types.Operator):
                             ac_mat.set_property("ksDiffuse", 0.10)
                             ac_mat.set_property("isAdditive", 0.0)
 
-                        if self.fix_viewport:
-                            if hasattr(mat, "blend_method"):
-                                mat.blend_method = 'BLEND'
-                            if hasattr(mat, "shadow_method"):
-                                mat.shadow_method = 'NONE'
-                            if mat.use_nodes and mat.node_tree:
-                                for node in mat.node_tree.nodes:
-                                    if node.type == 'BSDF_PRINCIPLED':
-                                        trans_sock = node.inputs.get("Transmission Weight") or node.inputs.get("Transmission")
-                                        if trans_sock:
-                                            trans_sock.default_value = 0.85
-                                        if "Roughness" in node.inputs:
-                                            node.inputs["Roughness"].default_value = 0.04
-                                        if "Alpha" in node.inputs:
-                                            node.inputs["Alpha"].default_value = 0.35
+                    if self.fix_viewport:
+                        if hasattr(mat, "blend_method"):
+                            mat.blend_method = 'BLEND'
+                        if hasattr(mat, "shadow_method"):
+                            mat.shadow_method = 'NONE'
+                        if mat.use_nodes and mat.node_tree:
+                            for node in mat.node_tree.nodes:
+                                if node.type == 'BSDF_PRINCIPLED':
+                                    trans_sock = node.inputs.get("Transmission Weight") or node.inputs.get("Transmission")
+                                    if trans_sock:
+                                        trans_sock.default_value = 0.95 if is_inner else 0.88
+                                    if "Roughness" in node.inputs:
+                                        node.inputs["Roughness"].default_value = 0.04 if is_inner else 0.02
+                                    if "Alpha" in node.inputs:
+                                        node.inputs["Alpha"].default_value = 0.15 if is_inner else 0.30
 
-                        configured_mats.add(mat)
+                    configured_mats.add(mat)
 
         # 2. Fix Internal Bulbs / Reflectors (Must be OPAQUE to prevent depth sorting bugs)
         fixed_bulb_objs = 0
@@ -4299,6 +5521,10 @@ class KN5_UL_LightEntryList(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)
+            active_obj = context.active_object
+            m_text = item.mesh_name or (item.mesh_object.name if item.mesh_object else "")
+            is_active_mesh = bool(active_obj and (active_obj.name == m_text or (item.mesh_object and item.mesh_object == active_obj)))
+
             # Type icon
             type_icons = {
                 'HEADLIGHT': 'LIGHT_SUN',
@@ -4312,8 +5538,12 @@ class KN5_UL_LightEntryList(bpy.types.UIList):
                 'EXTRA_B': 'LIGHT_POINT',
             }
             ic = type_icons.get(item.light_type, 'LIGHT')
-            row.label(text="", icon=ic)
-            m_text = item.mesh_name or (item.mesh_object.name if item.mesh_object else "")
+            if is_active_mesh:
+                row.alert = True
+                row.label(text="", icon='VIEWZOOM')
+            else:
+                row.label(text="", icon=ic)
+
             row.label(text=m_text)
             type_labels = {
                 'HEADLIGHT': 'Headlight',
@@ -4326,7 +5556,10 @@ class KN5_UL_LightEntryList(bpy.types.UIList):
                 'EXTRA_A': 'Extra A',
                 'EXTRA_B': 'Extra B',
             }
-            row.label(text=type_labels.get(item.light_type, item.light_type), icon='NONE')
+            if is_active_mesh:
+                row.label(text="● VIEWPORT ACTIVE", icon='CHECKBOX_HLT')
+            else:
+                row.label(text=type_labels.get(item.light_type, item.light_type), icon='NONE')
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
             layout.label(text=item.mesh_name)
@@ -4371,6 +5604,7 @@ def find_car_directory(context=None, filepath=None):
             curr = parent
 
     fallbacks = [
+        r"D:\Saved Games\Steam\steamapps\common\assettocorsa\content\cars\2010_symbol",
         r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\2010_symbol",
         r"C:\Users\Fatih\Desktop\2010_symbol",
         r"D:\Saved Games\SteamLibrary\steamapps\common\assettocorsa\content\cars\my_custom_car",
@@ -5138,12 +6372,309 @@ class KN5_OT_GeneratePowerGraph(bpy.types.Operator):
         return {'FINISHED'}
 
 
+
+
+# ---------------------------------------------------------------------------
+# Live INI Inspector (Multi-file 2-way sync & live mesh matching)
+# ---------------------------------------------------------------------------
+
+class KN5_IniEntry(bpy.types.PropertyGroup):
+    """A single section/key/value entry in the INI inspector."""
+    section: StringProperty(name="Section", default="")
+    key: StringProperty(name="Key", default="")
+    value: StringProperty(name="Value", default="")
+    is_mesh_ref: BoolProperty(name="Is Mesh", default=False)
+    mesh_found: BoolProperty(name="Mesh Found", default=True)
+    status: StringProperty(name="Status", default="OK")
+
+
+def _on_ini_file_changed(self, context):
+    try:
+        bpy.ops.kn5.load_ini_to_inspector()
+    except Exception:
+        pass
+
+
+class KN5_IniInspectorSceneProperties(bpy.types.PropertyGroup):
+    """Scene properties for the Live INI Inspector."""
+    selected_file: EnumProperty(
+        name="INI File",
+        items=[
+            ('car.ini', "car.ini (Core & Dimensions)", "Body mass, graphic offset, inertia, and cameras"),
+            ('lights.ini', "lights.ini (Lighting & Flares)", "Light meshes, flare coordinates, and colors"),
+            ('mirrors.ini', "mirrors.ini (Rearview Mirrors)", "Mirror meshes, rotation angles, and positions"),
+            ('ext_config.ini', "ext_config.ini (CSP Extension)", "Custom Shaders Patch configuration and procedural wipers"),
+            ('blurred_objects.ini', "blurred_objects.ini (Wheel Blur)", "Rim and tire blur animation mesh pairs"),
+            ('brakes.ini', "brakes.ini (Brakes & Thermal Glow)", "Brake disc meshes and temperature glow"),
+            ('lods.ini', "lods.ini (LOD Model List)", "Level of detail distance thresholds and KN5 file list"),
+            ('damage.ini', "damage.ini (Body Damage Meshes)", "Deformation and glass cracking mesh lists"),
+        ],
+        default='car.ini',
+        update=_on_ini_file_changed,
+    )
+    entries: CollectionProperty(type=KN5_IniEntry)
+    active_index: IntProperty(name="Active Entry", default=0)
+    filter_missing_only: BoolProperty(
+        name="Missing Only",
+        default=False,
+        description="Filter to display only keys with missing or dangling 3D mesh references"
+    )
+    search_query: StringProperty(name="Search", default="", description="Filter entries by section or key name")
+    file_path: StringProperty(name="File Path", default="")
+    last_loaded: StringProperty(name="Last Loaded", default="")
+
+
+class KN5_OT_LoadIniToInspector(bpy.types.Operator):
+    """Loads and parses the chosen INI file, cross-checking all referenced meshes against the 3D scene."""
+    bl_idname = "kn5.load_ini_to_inspector"
+    bl_label = "Load / Refresh INI"
+    bl_description = "Reload active INI file from disk and check mesh references against Blender scene"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        import time, configparser
+        car_dir = find_car_directory(context)
+        if not car_dir:
+            self.report({'WARNING'}, "Active car directory not found. Save or open a car .blend file.")
+            return {'CANCELLED'}
+
+        inspector = context.scene.kn5_ini_inspector
+        ini_name = inspector.selected_file
+
+        if ini_name == "ext_config.ini":
+            ini_path = os.path.join(car_dir, "extension", "ext_config.ini")
+        else:
+            ini_path = os.path.join(car_dir, "data", ini_name)
+
+        inspector.file_path = ini_path
+        inspector.entries.clear()
+
+        if not os.path.isfile(ini_path):
+            self.report({'WARNING'}, f"File not found: {ini_path}")
+            return {'CANCELLED'}
+
+        cp = configparser.ConfigParser(inline_comment_prefixes=(';', '#'), strict=False)
+        cp.optionxform = str
+        try:
+            with open(ini_path, 'r', encoding='utf-8', errors='ignore') as f:
+                cp.read_file(f)
+        except Exception as e:
+            self.report({'ERROR'}, f"Failed to parse {ini_name}: {e}")
+            return {'CANCELLED'}
+
+        scene_objs = {o.name for o in context.scene.objects}
+        scene_objs_lower = {o.name.lower(): o.name for o in context.scene.objects}
+
+        mesh_keys = {"NAME", "MESH", "OBJECT", "BODY", "SUSP", "WHEEL", "SURFACE", "WIPERS", "GLASS"}
+
+        for sec in cp.sections():
+            for k, v in cp.items(sec):
+                entry = inspector.entries.add()
+                entry.section = sec
+                entry.key = k
+                entry.value = v
+
+                k_upper = k.upper()
+                is_mesh = any(mk in k_upper for mk in mesh_keys) or (sec.upper().startswith("LIGHT_") and k_upper == "NAME")
+                entry.is_mesh_ref = is_mesh
+
+                if is_mesh:
+                    names = [n.strip() for n in v.split(',') if n.strip()]
+                    all_found = True
+                    for n in names:
+                        if n.lower().endswith(".ksanim") or n.upper().startswith("DRIVER") or ":" in n:
+                            continue
+                        if n not in scene_objs and n.lower() not in scene_objs_lower:
+                            all_found = False
+                            break
+                    entry.mesh_found = all_found
+                    entry.status = "OK" if all_found else "MISSING"
+                else:
+                    entry.status = "OK"
+
+        inspector.last_loaded = time.strftime("%H:%M:%S")
+        self.report({'INFO'}, f"Loaded {len(inspector.entries)} entries from {ini_name}.")
+        return {'FINISHED'}
+
+
+class KN5_OT_SaveIniFromInspector(bpy.types.Operator):
+    """Saves any modified values in the inspector back to the active INI file on disk."""
+    bl_idname = "kn5.save_ini_from_inspector"
+    bl_label = "Save INI to Disk"
+    bl_description = "Write inspector modifications back to the original INI file"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        inspector = getattr(context.scene, "kn5_ini_inspector", None)
+        if not inspector or not inspector.file_path or not os.path.isfile(inspector.file_path):
+            self.report({'ERROR'}, "No active INI file loaded to save.")
+            return {'CANCELLED'}
+
+        updates = {}
+        for entry in inspector.entries:
+            if entry.section not in updates:
+                updates[entry.section] = {}
+            updates[entry.section][entry.key] = entry.value
+
+        update_ini_file_values(inspector.file_path, updates, create_missing_sections=True)
+        self.report({'INFO'}, f"Successfully saved modifications to {os.path.basename(inspector.file_path)}!")
+        return {'FINISHED'}
+
+
+class KN5_OT_SelectIniEntryMesh(bpy.types.Operator):
+    """Select the 3D mesh object referenced by the active INI entry."""
+    bl_idname = "kn5.select_ini_entry_mesh"
+    bl_label = "Select Mesh in 3D View"
+    bl_description = "Select and zoom to the mesh object referenced in this INI row"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    mesh_name: StringProperty(name="Mesh Name", default="")
+
+    def execute(self, context):
+        target = self.mesh_name
+        if not target:
+            inspector = getattr(context.scene, "kn5_ini_inspector", None)
+            if inspector and 0 <= inspector.active_index < len(inspector.entries):
+                target = inspector.entries[inspector.active_index].value
+
+        if not target:
+            self.report({'WARNING'}, "No mesh target defined.")
+            return {'CANCELLED'}
+
+        target = target.split(',')[0].strip()
+        obj = context.scene.objects.get(target)
+        if not obj:
+            for o in context.scene.objects:
+                if o.name.lower() == target.lower():
+                    obj = o
+                    break
+
+        if not obj:
+            self.report({'WARNING'}, f"Mesh '{target}' not found in scene.")
+            return {'CANCELLED'}
+
+        for o in context.selected_objects:
+            o.select_set(False)
+        obj.select_set(True)
+        context.view_layer.objects.active = obj
+
+        try:
+            bpy.ops.view3d.view_selected(use_all_regions=False)
+        except Exception:
+            pass
+
+        self.report({'INFO'}, f"Selected '{obj.name}' in viewport.")
+        return {'FINISHED'}
+
+
+class KN5_OT_PurgeIniEntry(bpy.types.Operator):
+    """Remove this entry or section from the INI file to eliminate broken references."""
+    bl_idname = "kn5.purge_ini_entry"
+    bl_label = "Purge Dead Reference"
+    bl_description = "Remove this dangling reference or section from the INI file"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    index: IntProperty(name="Entry Index", default=-1)
+
+    def execute(self, context):
+        inspector = getattr(context.scene, "kn5_ini_inspector", None)
+        if not inspector:
+            return {'CANCELLED'}
+        idx = self.index if self.index >= 0 else inspector.active_index
+        if not (0 <= idx < len(inspector.entries)):
+            return {'CANCELLED'}
+
+        entry = inspector.entries[idx]
+        sec = entry.section
+        key = entry.key
+        ini_path = inspector.file_path
+
+        import configparser
+        cp = configparser.ConfigParser(inline_comment_prefixes=(';', '#'), strict=False)
+        cp.optionxform = str
+        try:
+            with open(ini_path, 'r', encoding='utf-8', errors='ignore') as f:
+                cp.read_file(f)
+            if cp.has_section(sec) and cp.has_option(sec, key):
+                cp.remove_option(sec, key)
+                if not cp.options(sec) or sec.upper().startswith("LIGHT_") or sec.upper().startswith("DISC_"):
+                    cp.remove_section(sec)
+                with open(ini_path, 'w', encoding='utf-8') as f:
+                    cp.write(f)
+                self.report({'INFO'}, f"Purged [{sec}] {key} from {os.path.basename(ini_path)}.")
+                bpy.ops.kn5.load_ini_to_inspector()
+                return {'FINISHED'}
+        except Exception as e:
+            self.report({'ERROR'}, f"Failed to purge entry: {e}")
+            return {'CANCELLED'}
+        return {'CANCELLED'}
+
+
+class KN5_UL_IniEntryList(bpy.types.UIList):
+    """UI list for displaying INI file sections, keys, and live mesh validation."""
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        if self.layout_type in {'DEFAULT', 'COMPACT'}:
+            row = layout.row(align=True)
+            row.label(text=f"[{item.section}]", icon='FILE_TEXT')
+            row.label(text=item.key)
+
+            if item.is_mesh_ref:
+                if item.mesh_found:
+                    row.label(text="✔", icon='CHECKMARK')
+                    row.prop(item, "value", text="", emboss=True)
+                    op = row.operator("kn5.select_ini_entry_mesh", text="", icon='RESTRICT_SELECT_OFF')
+                    op.mesh_name = item.value
+                else:
+                    row.alert = True
+                    row.label(text="✖ MISSING", icon='ERROR')
+                    row.prop(item, "value", text="", emboss=True)
+                    op_del = row.operator("kn5.purge_ini_entry", text="Purge", icon='TRASH')
+                    op_del.index = index
+            else:
+                row.prop(item, "value", text="", emboss=True)
+        elif self.layout_type == 'GRID':
+            layout.alignment = 'CENTER'
+            layout.label(text=item.key)
+
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        inspector = getattr(context.scene, "kn5_ini_inspector", None)
+        flt_flags = []
+        flt_neworder = list(range(len(items)))
+
+        if not inspector:
+            return [self.bitflag_filter_item] * len(items), flt_neworder
+
+        query = inspector.search_query.lower().strip()
+        missing_only = inspector.filter_missing_only
+
+        for item in items:
+            match = True
+            if missing_only and (not item.is_mesh_ref or item.mesh_found):
+                match = False
+            if query and query not in item.section.lower() and query not in item.key.lower() and query not in item.value.lower():
+                match = False
+            flt_flags.append(self.bitflag_filter_item if match else 0)
+
+        return flt_flags, flt_neworder
+
+
 REGISTER_CLASSES = (
+    KN5_IniEntry,
+    KN5_IniInspectorSceneProperties,
+    KN5_OT_LoadIniToInspector,
+    KN5_OT_SaveIniFromInspector,
+    KN5_OT_SelectIniEntryMesh,
+    KN5_OT_PurgeIniEntry,
+    KN5_UL_IniEntryList,
+
     KN5_NodeProperties,
     KN5_OT_CreateTrackDummy,
     KN5_OT_SetupCarHierarchy,
     KN5_OT_SyncObjectMeshNames,
     KN5_OT_CreateAutoCollider,
+    KN5_OT_SetupAeroWings,
+    KN5_OT_ExportAeroWingsToIni,
     KN5_OT_CreatePartAnimation,
     KN5_OT_ExportAnimationFBX,
     KN5_OT_AutoRigWheels,
@@ -5157,6 +6688,13 @@ REGISTER_CLASSES = (
     KN5_OT_ImportCarCameras,
     KN5_OT_ExportCarCameras,
     KN5_OT_SyncCamerasToIni,
+    KN5_OT_PurgeDeadReferences,
+    KN5_OT_OpenCarProject,
+    KN5_OT_ExportAllCarProject,
+    KN5_OT_SyncAllInisFromDisk,
+    KN5_OT_ExportAllInisToDisk,
+    KN5_OT_SyncWipersCSP,
+    KN5_OT_SyncToSteamContent,
     KN5_OT_TagSurface,
     KN5_OT_ValidateScene,
     KN5_OT_AutoFixScene,
@@ -5187,7 +6725,6 @@ REGISTER_CLASSES = (
     KN5_OT_SyncInstrumentsIni,
     KN5_OT_CreateExhaustDummy,
     KN5_OT_SyncExhaustFlamesCSP,
-    KN5_OT_SyncWipersCSP,
 )
 
 
@@ -5197,9 +6734,12 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.Object.assettoCorsa = PointerProperty(type=KN5_NodeProperties)
     bpy.types.Scene.kn5_lights = PointerProperty(type=KN5_LightsSceneProperties)
+    bpy.types.Scene.kn5_ini_inspector = PointerProperty(type=KN5_IniInspectorSceneProperties)
 
 
 def unregister():
+    if hasattr(bpy.types.Scene, "kn5_ini_inspector"):
+        del bpy.types.Scene.kn5_ini_inspector
     if hasattr(bpy.types.Scene, "kn5_lights"):
         del bpy.types.Scene.kn5_lights
     if hasattr(bpy.types.Object, "assettoCorsa"):

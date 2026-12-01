@@ -6,6 +6,14 @@
 # exporter can reuse it (non-blocking warnings).
 
 import bpy
+from bpy.props import (
+    StringProperty,
+    EnumProperty,
+    IntProperty,
+    CollectionProperty,
+    PointerProperty,
+    BoolProperty,
+)
 import configparser
 import json
 import os
@@ -367,17 +375,303 @@ class KN5_OT_ValidateCarForAC(bpy.types.Operator):
         return {'FINISHED'}
 
 
+
+
+# ---------------------------------------------------------------------------
+# Diagnostics Data Structures & UIList
+# ---------------------------------------------------------------------------
+
+class KN5_DiagnosticIssue(bpy.types.PropertyGroup):
+    """A single diagnostic issue or warning detected in the scene or data files."""
+    message: StringProperty(name="Message", default="")
+    level: EnumProperty(
+        name="Level",
+        items=[
+            ('ERROR', "Error", "Critical issue preventing car from functioning properly"),
+            ('WARNING', "Warning", "Non-critical issue or risky setting"),
+            ('INFO', "Info", "Diagnostic informational note"),
+        ],
+        default='WARNING',
+    )
+    category: EnumProperty(
+        name="Category",
+        items=[
+            ('DATA', "Data/INI", "Car configuration and data file references"),
+            ('HIERARCHY', "Rig/Mesh", "Wheel rigging, dummies, and vehicle hierarchy"),
+            ('TEXTURE', "Texture", "Missing DDS or material texture slot errors"),
+            ('LOD', "LOD", "Level of detail settings or missing models"),
+        ],
+        default='DATA',
+    )
+    target_name: StringProperty(name="Target", default="")
+    fix_action: StringProperty(name="Fix Action", default="")
+
+
+class KN5_DiagnosticsSceneProperties(bpy.types.PropertyGroup):
+    """Scene-level collection of diagnostic issues."""
+    issues: CollectionProperty(type=KN5_DiagnosticIssue)
+    active_index: IntProperty(name="Active Issue", default=0)
+    filter_level: EnumProperty(
+        name="Level Filter",
+        items=[
+            ('ALL', "All Levels", "Show all errors and warnings"),
+            ('ERROR', "Errors Only", "Show only critical errors"),
+            ('WARNING', "Warnings Only", "Show only warnings"),
+        ],
+        default='ALL',
+    )
+    filter_category: EnumProperty(
+        name="Category Filter",
+        items=[
+            ('ALL', "All Categories", "Show all categories"),
+            ('DATA', "Data/INI", "Show data and INI issues"),
+            ('HIERARCHY', "Rig/Mesh", "Show hierarchy and wheel issues"),
+            ('TEXTURE', "Texture", "Show texture issues"),
+            ('LOD', "LOD", "Show LOD issues"),
+        ],
+        default='ALL',
+    )
+    last_scan_time: StringProperty(name="Last Scan", default="")
+    error_count: IntProperty(name="Errors", default=0)
+    warning_count: IntProperty(name="Warnings", default=0)
+
+
+class KN5_OT_RunDiagnostics(bpy.types.Operator):
+    """Scans scene and car data folder for errors, missing meshes, and broken references."""
+    bl_idname = "kn5.run_diagnostics"
+    bl_label = "Run Scene Diagnostics"
+    bl_description = "Perform comprehensive diagnostic scan of scene, hierarchy, INIs, and textures"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        import time
+        car_dir = find_car_dir(context)
+        issues, warnings = validate_car(context, car_dir)
+        diag = context.scene.kn5_diagnostics
+        diag.issues.clear()
+
+        err_c = 0
+        warn_c = 0
+
+        def add_item(text: str, level: str):
+            nonlocal err_c, warn_c
+            item = diag.issues.add()
+            item.message = text
+            item.level = level
+            if level == 'ERROR':
+                err_c += 1
+            else:
+                warn_c += 1
+
+            t_low = text.lower()
+            if any(k in t_low for k in ["wheel", "susp", "tyre", "tire", "rig", "symmetric", "dummy"]):
+                item.category = 'HIERARCHY'
+                if "symmetric" in t_low or "wheel" in t_low:
+                    item.fix_action = "kn5.auto_rig_wheels"
+                else:
+                    item.fix_action = "kn5.create_missing_dummies"
+            elif any(k in t_low for k in ["lod", "lods.ini"]):
+                item.category = 'LOD'
+                item.fix_action = "export_scene.kn5_batch_lods"
+            elif any(k in t_low for k in ["texture", "dds", "diffuse", "normal"]):
+                item.category = 'TEXTURE'
+                item.fix_action = "kn5.audit_repair_textures"
+            else:
+                item.category = 'DATA'
+                if any(k in t_low for k in ["not found in .blend", "references missing"]):
+                    item.fix_action = "kn5.purge_dead_references"
+                else:
+                    item.fix_action = ""
+
+            for obj in context.scene.objects:
+                if obj.name in text:
+                    item.target_name = obj.name
+                    break
+
+        for iss in issues:
+            add_item(iss, 'ERROR')
+        for wrn in warnings:
+            add_item(wrn, 'WARNING')
+
+        # Check for unapplied scale/rotation on meshes
+        unapplied_objs = [o for o in context.scene.objects if o.type == 'MESH' and (
+            abs(o.scale.x - 1.0) > 0.0001 or abs(o.scale.y - 1.0) > 0.0001 or abs(o.scale.z - 1.0) > 0.0001
+        )]
+        for o in unapplied_objs[:5]:
+            item = diag.issues.add()
+            item.message = f"Mesh '{o.name}' has unapplied scale ({o.scale.x:.2f}, {o.scale.y:.2f}, {o.scale.z:.2f}) -> Export may distort"
+            item.level = 'WARNING'
+            item.category = 'HIERARCHY'
+            item.target_name = o.name
+            item.fix_action = "kn5.auto_fix_scene"
+            warn_c += 1
+
+        diag.error_count = err_c
+        diag.warning_count = warn_c
+        diag.last_scan_time = time.strftime("%H:%M:%S")
+
+        msg = f"Diagnostics complete: {err_c} error(s), {warn_c} warning(s)."
+        self.report({'INFO' if err_c == 0 else 'WARNING'}, msg)
+        return {'FINISHED'}
+
+
+class KN5_OT_SelectDiagnosticTarget(bpy.types.Operator):
+    """Select and zoom to the object referenced in the diagnostic issue."""
+    bl_idname = "kn5.select_diagnostic_target"
+    bl_label = "Select Diagnostic Target in Viewport"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    target_name: StringProperty(name="Target Name", default="")
+
+    def execute(self, context):
+        if not self.target_name:
+            diag = getattr(context.scene, "kn5_diagnostics", None)
+            if diag and 0 <= diag.active_index < len(diag.issues):
+                self.target_name = diag.issues[diag.active_index].target_name
+
+        if not self.target_name:
+            self.report({'WARNING'}, "No specific 3D target object found for this issue.")
+            return {'CANCELLED'}
+
+        obj = context.scene.objects.get(self.target_name)
+        if not obj:
+            self.report({'WARNING'}, f"Object '{self.target_name}' not found in current scene.")
+            return {'CANCELLED'}
+
+        for o in context.selected_objects:
+            o.select_set(False)
+        obj.select_set(True)
+        context.view_layer.objects.active = obj
+
+        try:
+            bpy.ops.view3d.view_selected(use_all_regions=False)
+        except Exception:
+            pass
+
+        self.report({'INFO'}, f"Selected '{obj.name}' in 3D Viewport.")
+        return {'FINISHED'}
+
+
+class KN5_OT_FixDiagnosticIssue(bpy.types.Operator):
+    """Execute recommended auto-fix for the selected diagnostic issue."""
+    bl_idname = "kn5.fix_diagnostic_issue"
+    bl_label = "Quick Fix Issue"
+    bl_description = "Run the recommended automatic repair action for this issue"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    index: IntProperty(name="Issue Index", default=-1)
+
+    def execute(self, context):
+        diag = getattr(context.scene, "kn5_diagnostics", None)
+        if not diag:
+            return {'CANCELLED'}
+        idx = self.index if self.index >= 0 else diag.active_index
+        if not (0 <= idx < len(diag.issues)):
+            return {'CANCELLED'}
+
+        issue = diag.issues[idx]
+        action = issue.fix_action
+        if not action:
+            self.report({'INFO'}, "No automated fix available for this issue. Check description.")
+            return {'CANCELLED'}
+
+        try:
+            parts = action.split('.')
+            if len(parts) == 2:
+                module_name, op_name = parts
+                mod = getattr(bpy.ops, module_name)
+                func = getattr(mod, op_name)
+                func()
+            else:
+                self.report({'WARNING'}, f"Unknown action: {action}")
+                return {'CANCELLED'}
+        except Exception as e:
+            self.report({'ERROR'}, f"Failed to run fix '{action}': {e}")
+            return {'CANCELLED'}
+
+        bpy.ops.kn5.run_diagnostics()
+        self.report({'INFO'}, f"Applied fix '{action}' and updated diagnostics.")
+        return {'FINISHED'}
+
+
+class KN5_UL_DiagnosticsList(bpy.types.UIList):
+    """UI list for displaying diagnostic issues and warnings."""
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        if self.layout_type in {'DEFAULT', 'COMPACT'}:
+            row = layout.row(align=True)
+            if item.level == 'ERROR':
+                row.alert = True
+                row.label(text="", icon='CANCEL')
+            elif item.level == 'WARNING':
+                row.label(text="", icon='ERROR')
+            else:
+                row.label(text="", icon='INFO')
+
+            cat_icons = {
+                'DATA': 'FILE_TEXT',
+                'HIERARCHY': 'MOD_ARMATURE',
+                'TEXTURE': 'IMAGE',
+                'LOD': 'ARROW_LEFTRIGHT',
+            }
+            c_icon = cat_icons.get(item.category, 'DOT')
+            row.label(text="", icon=c_icon)
+
+            msg = item.message
+            if len(msg) > 52:
+                msg = msg[:49] + "..."
+            row.label(text=msg)
+
+            if item.target_name and item.target_name in context.scene.objects:
+                op_sel = row.operator("kn5.select_diagnostic_target", text="", icon='RESTRICT_SELECT_OFF')
+                op_sel.target_name = item.target_name
+
+            if item.fix_action:
+                op_fix = row.operator("kn5.fix_diagnostic_issue", text="Fix", icon='MODIFIER')
+                op_fix.index = index
+        elif self.layout_type == 'GRID':
+            layout.alignment = 'CENTER'
+            layout.label(text=item.message[:20])
+
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        diag = getattr(context.scene, "kn5_diagnostics", None)
+        flt_flags = []
+        flt_neworder = list(range(len(items)))
+
+        if not diag:
+            return [self.bitflag_filter_item] * len(items), flt_neworder
+
+        for item in items:
+            match = True
+            if diag.filter_level != 'ALL' and item.level != diag.filter_level:
+                match = False
+            if diag.filter_category != 'ALL' and item.category != diag.filter_category:
+                match = False
+            flt_flags.append(self.bitflag_filter_item if match else 0)
+
+        return flt_flags, flt_neworder
+
+
 REGISTER_CLASSES = (
+    KN5_DiagnosticIssue,
+    KN5_DiagnosticsSceneProperties,
     KN5_OT_ValidateCarForAC,
+    KN5_OT_RunDiagnostics,
+    KN5_OT_SelectDiagnosticTarget,
+    KN5_OT_FixDiagnosticIssue,
+    KN5_UL_DiagnosticsList,
 )
 
 
 def register():
     for cls in REGISTER_CLASSES:
         bpy.utils.register_class(cls)
+    bpy.types.Scene.kn5_diagnostics = PointerProperty(type=KN5_DiagnosticsSceneProperties)
 
 
 def unregister():
+    if hasattr(bpy.types.Scene, "kn5_diagnostics"):
+        del bpy.types.Scene.kn5_diagnostics
     for cls in reversed(REGISTER_CLASSES):
         try:
             bpy.utils.unregister_class(cls)

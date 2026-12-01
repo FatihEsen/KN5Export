@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "kn5_studio"
-version = "2.6.0"
+version = "2.8.0"
 name = "Assetto Corsa KN5 Studio"
 tagline = "Assetto Corsa KN5 Exporter/Importer, AI Line (.ai), Track Splines (.csv), and Camera Tools"
 maintainer = "Antigravity & Fatih"

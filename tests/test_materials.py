@@ -43,6 +43,9 @@ class TestMaterials(unittest.TestCase):
 
         # Glass
         self.assertEqual(match_material_preset("windscreen_front"), "WINDSCREEN")
+        self.assertEqual(match_material_preset("int_windscreen"), "WINDSCREEN_INT")
+        self.assertEqual(match_material_preset("cockpit_glass"), "WINDSCREEN_INT")
+        self.assertEqual(match_material_preset("windscreen_inner"), "WINDSCREEN_INT")
         self.assertEqual(match_material_preset("window_glass"), "GLASS_CLEAR")
 
         # Tyres & Rims

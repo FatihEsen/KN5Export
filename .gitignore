@@ -5,3 +5,4 @@ __pycache__/
 texture/
 *.blend
 *.DS_Store
+graphify-out/

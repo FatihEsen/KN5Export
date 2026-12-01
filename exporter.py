@@ -151,6 +151,14 @@ class KN5Exporter:
     def export(self) -> KN5Model:
         model = KN5Model(version=int(self.options.get("version", DEFAULT_VERSION)))
 
+        # 0. Automatically purge dead INI references for deleted meshes
+        try:
+            car_dir = os.path.dirname(os.path.abspath(self.filepath))
+            from .tools import purge_dead_ini_references
+            purge_dead_ini_references(car_dir, self.context)
+        except Exception:
+            pass
+
         # 1. Collect target objects
         target_objects = self._get_target_objects()
         texture_issues = audit_texture_bindings(
@@ -1071,8 +1079,8 @@ class ExportKN5(bpy.types.Operator, ExportHelper):
 
     sync_skins: BoolProperty(
         name="Auto-Sync Skins",
-        description="Automatically copy updated textures to all car skin folders in skins/*/",
-        default=True
+        description="Copy base textures to all car skin folders in skins/*/ (disabled by default to protect custom paints)",
+        default=False
     )
 
     sync_mesh_names: BoolProperty(
@@ -1159,12 +1167,15 @@ class ExportKN5(bpy.types.Operator, ExportHelper):
                 except Exception as e:
                     print(f"Skin auto-sync note: {e}")
 
-            # Auto-sync cameras to car.ini and dash_cam.ini if cameras exist in scene
+            # Auto-sync all INIs (cameras, viewpoints, mirrors) on export
             try:
                 if any(o.name.startswith("AC_CAM_") for o in context.scene.objects):
-                    bpy.ops.kn5.sync_cameras_to_ini()
+                    if hasattr(bpy.ops.kn5, "export_all_inis_to_disk"):
+                        bpy.ops.kn5.export_all_inis_to_disk()
+                    else:
+                        bpy.ops.kn5.sync_cameras_to_ini()
             except Exception as e:
-                print(f"[KN5 Studio] Auto-sync cameras note: {e}")
+                print(f"[KN5 Studio] Auto-sync INIs export note: {e}")
 
             dt = time.time() - t0
             file_size_mb = os.path.getsize(self.filepath) / (1024 * 1024)

@@ -399,7 +399,7 @@ def sync_material_nodes(mat: bpy.types.Material):
         ac.blend_mode == "1"
         or "Alpha" in shader_name
         or "Windscreen" in shader_name
-        or preset_key in ("GLASS_CLEAR", "WINDSCREEN", "LIGHT_EMISSIVE_GL", "STICKER_DECAL")
+        or preset_key in ("GLASS_CLEAR", "WINDSCREEN", "WINDSCREEN_INT", "LIGHT_EMISSIVE_GL", "STICKER_DECAL")
     )
     is_cutout = ac.blend_mode == "2" or ac.alpha_tested or "AT" in shader_name
 
@@ -423,19 +423,19 @@ def sync_material_nodes(mat: bpy.types.Material):
             mat.blend_method = 'OPAQUE'
 
     # Preset-specific visual tweaks for real-time viewport feedback
-    if preset_key in ("GLASS_CLEAR", "WINDSCREEN") or "Windscreen" in shader_name:
+    if preset_key in ("GLASS_CLEAR", "WINDSCREEN", "WINDSCREEN_INT") or "Windscreen" in shader_name:
         # Glass: transparent, low roughness, reflective
         trans_socket = bsdf.inputs.get("Transmission Weight") or bsdf.inputs.get("Transmission")
         if trans_socket:
-            trans_socket.default_value = 0.88
+            trans_socket.default_value = 0.95 if preset_key == "WINDSCREEN_INT" else 0.88
         if "Roughness" in bsdf.inputs:
-            bsdf.inputs["Roughness"].default_value = 0.02
+            bsdf.inputs["Roughness"].default_value = 0.04 if preset_key == "WINDSCREEN_INT" else 0.02
         if "Alpha" in bsdf.inputs:
-            bsdf.inputs["Alpha"].default_value = 0.30
+            bsdf.inputs["Alpha"].default_value = 0.15 if preset_key == "WINDSCREEN_INT" else 0.30
         if "IOR" in bsdf.inputs:
             bsdf.inputs["IOR"].default_value = 1.52
         if "Base Color" in bsdf.inputs:
-            bsdf.inputs["Base Color"].default_value = (0.85, 0.92, 1.0, 1.0)
+            bsdf.inputs["Base Color"].default_value = (0.90, 0.95, 1.0, 1.0) if preset_key == "WINDSCREEN_INT" else (0.85, 0.92, 1.0, 1.0)
 
     elif preset_key == "LIGHT_EMISSIVE_GL" or shader_name == "GL":
         # Bulbs, headlights, dash lights, warning lights
@@ -572,6 +572,27 @@ def apply_preset_to_material(mat: bpy.types.Material, preset_key: str, sync_node
     return True
 
 
+def get_context_material(context):
+    """Resolves active material across Properties Editor, 3D Viewport, and Node Editor."""
+    mat = getattr(context, "material", None)
+    if mat:
+        return mat
+    st = getattr(context, "space_data", None)
+    if st and getattr(st, "type", "") == 'NODE_EDITOR':
+        id_data = getattr(st, "id", None)
+        if isinstance(id_data, bpy.types.Material):
+            return id_data
+    obj = getattr(context, "active_object", None)
+    if obj and hasattr(obj, "active_material") and obj.active_material:
+        return obj.active_material
+    for o in getattr(context, "selected_objects", []):
+        if hasattr(o, "active_material") and o.active_material:
+            return o.active_material
+    if len(bpy.data.materials) > 0:
+        return bpy.data.materials[0]
+    return None
+
+
 class KN5_OT_ApplyMaterialPreset(bpy.types.Operator):
     """Applies the selected Assetto Corsa material preset."""
     bl_idname = "kn5.apply_material_preset"
@@ -581,10 +602,13 @@ class KN5_OT_ApplyMaterialPreset(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.material is not None
+        return get_context_material(context) is not None
 
     def execute(self, context):
-        mat = context.material
+        mat = get_context_material(context)
+        if not mat:
+            self.report({'WARNING'}, "Please select a mesh or material first.")
+            return {'CANCELLED'}
         ac = mat.assettoCorsa
         preset_key = ac.preset_selector
         if preset_key == "NONE" or preset_key not in MATERIAL_PRESETS:
@@ -605,11 +629,58 @@ class KN5_OT_SyncToNodes(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.material is not None
+        return get_context_material(context) is not None
 
     def execute(self, context):
-        sync_material_nodes(context.material)
-        self.report({'INFO'}, f"Synced nodes for '{context.material.name}'.")
+        mat = get_context_material(context)
+        if not mat:
+            self.report({'WARNING'}, "No active material found.")
+            return {'CANCELLED'}
+        sync_material_nodes(mat)
+        self.report({'INFO'}, f"Synced nodes for '{mat.name}'.")
+        return {'FINISHED'}
+
+
+def _collect_target_materials(context, scope: str):
+    """Collect unique non-internal materials matching scope ('SCENE', 'SELECTED', or 'ALL')."""
+    if scope == "ALL":
+        raw = list(bpy.data.materials)
+    else:
+        objects = context.selected_objects if scope == "SELECTED" else context.scene.objects
+        seen = set()
+        raw = []
+        for obj in objects:
+            if obj.type == 'MESH':
+                for slot in obj.material_slots:
+                    if slot.material and slot.material not in seen:
+                        seen.add(slot.material)
+                        raw.append(slot.material)
+    return [m for m in raw if m and not m.name.startswith("__")]
+
+
+class KN5_OT_SyncAllMaterialsNodes(bpy.types.Operator):
+    """Synchronizes Blender Principled BSDF nodes across all materials in the scene."""
+    bl_idname = "kn5.sync_all_materials_nodes"
+    bl_label = "Sync All Materials to Nodes"
+    bl_description = "Update Blender viewport Principled BSDF nodes from AC shader properties for all scene materials"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    scope: EnumProperty(
+        name="Scope",
+        items=[
+            ("SCENE", "Scene Objects", "Sync materials used by objects in the active scene"),
+            ("SELECTED", "Selected Objects", "Sync materials used by selected objects"),
+            ("ALL", "All Materials", "Sync every material in the .blend file"),
+        ],
+        default="SCENE",
+    )
+
+    def execute(self, context):
+        targets = _collect_target_materials(context, self.scope)
+        for mat in targets:
+            sync_material_nodes(mat)
+
+        self.report({'INFO'}, f"Synced Blender nodes for {len(targets)} material(s).")
         return {'FINISHED'}
 
 
@@ -622,10 +693,13 @@ class KN5_OT_AutoDetectMaterial(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.material is not None
+        return get_context_material(context) is not None
 
     def execute(self, context):
-        mat = context.material
+        mat = get_context_material(context)
+        if not mat:
+            self.report({'WARNING'}, "No active material found.")
+            return {'CANCELLED'}
         preset_key = match_material_preset(mat.name)
         if not preset_key:
             # Fall back to node texture detection
@@ -662,29 +736,12 @@ class KN5_OT_AutoDetectAllMaterials(bpy.types.Operator):
     )
 
     def execute(self, context):
-        if self.scope == "ALL":
-            target_materials = list(bpy.data.materials)
-        elif self.scope == "SELECTED":
-            target_materials = []
-            for obj in context.selected_objects:
-                if obj.type == 'MESH':
-                    for slot in obj.material_slots:
-                        if slot.material and slot.material not in target_materials:
-                            target_materials.append(slot.material)
-        else:
-            target_materials = []
-            for obj in context.scene.objects:
-                if obj.type == 'MESH':
-                    for slot in obj.material_slots:
-                        if slot.material and slot.material not in target_materials:
-                            target_materials.append(slot.material)
+        target_materials = _collect_target_materials(context, self.scope)
 
         configured = 0
         details = []
 
         for mat in target_materials:
-            if not mat or mat.name.startswith("__"):
-                continue
 
             ac = getattr(mat, "assettoCorsa", None)
             if not self.overwrite_existing and ac:
@@ -718,10 +775,14 @@ class KN5_OT_SyncFromNodes(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.material is not None and context.material.use_nodes
+        mat = get_context_material(context)
+        return mat is not None and getattr(mat, "use_nodes", False)
 
     def execute(self, context):
-        mat = context.material
+        mat = get_context_material(context)
+        if not mat:
+            self.report({'WARNING'}, "No active material found.")
+            return {'CANCELLED'}
         nodes = mat.node_tree.nodes
         ac = mat.assettoCorsa
 
@@ -778,9 +839,10 @@ class KN5_OT_AuditRepairTextures(bpy.types.Operator):
 
     def execute(self, context):
         if self.current_material:
-            materials = [context.material] if context.material else []
+            target_mat = get_context_material(context)
+            materials = [target_mat] if target_mat else []
             material_objects = [obj for obj in context.scene.objects
-                               if obj.type == 'MESH' and any(slot.material == context.material
+                               if obj.type == 'MESH' and any(slot.material == target_mat
                                                             for slot in obj.material_slots)]
         else:
             materials = sorted(
@@ -868,8 +930,9 @@ class KN5_OT_AddShaderProperty(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        mat = context.material
-        mat.assettoCorsa.shader_properties.add()
+        mat = get_context_material(context)
+        if mat and hasattr(mat, "assettoCorsa"):
+            mat.assettoCorsa.shader_properties.add()
         return {'FINISHED'}
 
 
@@ -879,9 +942,11 @@ class KN5_OT_RemoveShaderProperty(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        ac = context.material.assettoCorsa
-        if ac.shader_properties_active >= 0 and ac.shader_properties_active < len(ac.shader_properties):
-            ac.shader_properties.remove(ac.shader_properties_active)
+        mat = get_context_material(context)
+        if mat and hasattr(mat, "assettoCorsa"):
+            ac = mat.assettoCorsa
+            if 0 <= ac.shader_properties_active < len(ac.shader_properties):
+                ac.shader_properties.remove(ac.shader_properties_active)
         return {'FINISHED'}
 
 
@@ -891,8 +956,9 @@ class KN5_OT_AddTextureSlot(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        mat = context.material
-        mat.assettoCorsa.texture_slots.add()
+        mat = get_context_material(context)
+        if mat and hasattr(mat, "assettoCorsa"):
+            mat.assettoCorsa.texture_slots.add()
         return {'FINISHED'}
 
 
@@ -902,9 +968,11 @@ class KN5_OT_RemoveTextureSlot(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        ac = context.material.assettoCorsa
-        if ac.texture_slots_active >= 0 and ac.texture_slots_active < len(ac.texture_slots):
-            ac.texture_slots.remove(ac.texture_slots_active)
+        mat = get_context_material(context)
+        if mat and hasattr(mat, "assettoCorsa"):
+            ac = mat.assettoCorsa
+            if 0 <= ac.texture_slots_active < len(ac.texture_slots):
+                ac.texture_slots.remove(ac.texture_slots_active)
         return {'FINISHED'}
 
 
@@ -1032,6 +1100,7 @@ REGISTER_CLASSES = (
     KN5_MaterialProperties,
     KN5_OT_ApplyMaterialPreset,
     KN5_OT_SyncToNodes,
+    KN5_OT_SyncAllMaterialsNodes,
     KN5_OT_SyncFromNodes,
     KN5_OT_AuditRepairTextures,
     KN5_OT_AutoDetectMaterial,
