@@ -766,6 +766,66 @@ class KN5_OT_AutoDetectAllMaterials(bpy.types.Operator):
 
 
 
+def sync_material_slots_from_nodes(mat, only_if_empty: bool = False) -> bool:
+    """Populate AC texture_slots (txDiffuse / txNormal) from Blender Principled BSDF image nodes.
+
+    Returns True when at least one KN5 slot was populated or updated.
+    """
+    if not mat or not getattr(mat, "use_nodes", False) or not getattr(mat, "node_tree", None):
+        return False
+    ac = getattr(mat, "assettoCorsa", None)
+    if not ac:
+        return False
+    if only_if_empty and any((s.image or s.override_filename) for s in ac.texture_slots):
+        return False
+
+    nodes = mat.node_tree.nodes
+    diffuse_img = None
+    normal_img = None
+    for node in nodes:
+        if node.type == 'TEX_IMAGE' and node.image:
+            for out in node.outputs:
+                for link in out.links:
+                    to_node = link.to_node
+                    to_socket = link.to_socket.name
+                    if to_node.type == 'BSDF_PRINCIPLED' and to_socket == 'Base Color':
+                        diffuse_img = node.image
+                    elif to_node.type == 'NORMAL_MAP':
+                        normal_img = node.image
+
+    if not diffuse_img:
+        img_nodes = [n for n in nodes if n.type == 'TEX_IMAGE' and n.image]
+        if img_nodes:
+            diffuse_img = img_nodes[0].image
+            if len(img_nodes) > 1 and not normal_img:
+                normal_img = img_nodes[1].image
+
+    if not diffuse_img and not normal_img:
+        return False
+
+    cur_shader = (ac.shader_name or "").strip()
+    if not cur_shader or cur_shader == "ksPerPixel":
+        ac.shader_name = "ksPerPixelNM" if normal_img else "ksPerPixel"
+    ac.ensure_default_slots_for_shader(ac.shader_name)
+
+    changed = False
+    for slot in ac.texture_slots:
+        if slot.slot_name == "txDiffuse" and diffuse_img and not slot.image:
+            slot.image = diffuse_img
+            changed = True
+        elif slot.slot_name == "txNormal" and normal_img and not slot.image:
+            slot.image = normal_img
+            changed = True
+        elif not only_if_empty:
+            if slot.slot_name == "txDiffuse" and diffuse_img:
+                slot.image = diffuse_img
+                changed = True
+            elif slot.slot_name == "txNormal" and normal_img:
+                slot.image = normal_img
+                changed = True
+    return changed
+
+
 class KN5_OT_SyncFromNodes(bpy.types.Operator):
     """Inspects existing Blender material node tree and infers AC shader & textures."""
     bl_idname = "kn5.sync_from_nodes"
@@ -783,47 +843,34 @@ class KN5_OT_SyncFromNodes(bpy.types.Operator):
         if not mat:
             self.report({'WARNING'}, "No active material found.")
             return {'CANCELLED'}
-        nodes = mat.node_tree.nodes
+        if not sync_material_slots_from_nodes(mat, only_if_empty=False):
+            self.report({'WARNING'}, f"No image textures found in node tree of '{mat.name}'.")
+            return {'CANCELLED'}
         ac = mat.assettoCorsa
+        txd = next((s.image.name for s in ac.texture_slots if s.slot_name == "txDiffuse" and s.image), "None")
+        txn = next((s.image.name for s in ac.texture_slots if s.slot_name == "txNormal" and s.image), "None")
+        self.report({'INFO'}, f"Auto-detected textures for '{mat.name}': Diffuse='{txd}', Normal='{txn}'.")
+        return {'FINISHED'}
 
-        diffuse_img = None
-        normal_img = None
 
-        # Look for Principled BSDF connections
-        for node in nodes:
-            if node.type == 'TEX_IMAGE' and node.image:
-                for out in node.outputs:
-                    for link in out.links:
-                        to_node = link.to_node
-                        to_socket = link.to_socket.name
-                        if to_node.type == 'BSDF_PRINCIPLED' and to_socket == 'Base Color':
-                            diffuse_img = node.image
-                        elif to_node.type == 'NORMAL_MAP':
-                            normal_img = node.image
+class KN5_OT_SyncAllMaterialsFromNodes(bpy.types.Operator):
+    """Sync KN5 texture slots from Blender node images for all materials missing AC slots."""
+    bl_idname = "kn5.sync_all_from_nodes"
+    bl_label = "Sync Missing Slots from Nodes"
+    bl_description = "Populate empty KN5 texture slots from existing Blender Principled BSDF image nodes across all materials"
+    bl_options = {'REGISTER', 'UNDO'}
 
-        # If not connected directly, pick the first image textures
-        if not diffuse_img:
-            img_nodes = [n for n in nodes if n.type == 'TEX_IMAGE' and n.image]
-            if img_nodes:
-                diffuse_img = img_nodes[0].image
-                if len(img_nodes) > 1:
-                    normal_img = img_nodes[1].image
-
-        # Assign slots
-        if normal_img:
-            ac.shader_name = "ksPerPixelNM"
+    def execute(self, context):
+        synced = 0
+        for mat in bpy.data.materials:
+            if mat.name.startswith("__"):
+                continue
+            if sync_material_slots_from_nodes(mat, only_if_empty=True):
+                synced += 1
+        if synced == 0:
+            self.report({'INFO'}, "All materials with node textures already have KN5 texture slots.")
         else:
-            ac.shader_name = "ksPerPixel"
-
-        ac.ensure_default_slots_for_shader(ac.shader_name)
-
-        for slot in ac.texture_slots:
-            if slot.slot_name == "txDiffuse" and diffuse_img:
-                slot.image = diffuse_img
-            elif slot.slot_name == "txNormal" and normal_img:
-                slot.image = normal_img
-
-        self.report({'INFO'}, f"Auto-detected textures: Diffuse='{diffuse_img.name if diffuse_img else 'None'}', Normal='{normal_img.name if normal_img else 'None'}'.")
+            self.report({'INFO'}, f"Synced KN5 texture slots from Blender nodes for {synced} material(s).")
         return {'FINISHED'}
 
 
@@ -1102,6 +1149,7 @@ REGISTER_CLASSES = (
     KN5_OT_SyncToNodes,
     KN5_OT_SyncAllMaterialsNodes,
     KN5_OT_SyncFromNodes,
+    KN5_OT_SyncAllMaterialsFromNodes,
     KN5_OT_AuditRepairTextures,
     KN5_OT_AutoDetectMaterial,
     KN5_OT_AutoDetectAllMaterials,

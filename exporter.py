@@ -408,12 +408,20 @@ class KN5Exporter:
 
         all_objs = [o for o in self.context.scene.objects if not o.name.startswith("__")]
 
-        # Filter out collider and lower LODs if requested (standard for main car export)
+        # Filter out hidden objects, collider, and lower LODs if requested
         filtered = []
+        visible_only = self.options.get("visible_only", False)
         exclude_col = self.options.get("exclude_collider", False)
         exclude_lods = self.options.get("exclude_lods", False)
 
         for o in all_objs:
+            if visible_only:
+                try:
+                    if o.hide_viewport or not o.visible_get():
+                        continue
+                except Exception:
+                    if o.hide_viewport:
+                        continue
             up = o.name.upper()
             if exclude_col:
                 if up in ("COLLIDER", "GEO_COLLIDER") or up.startswith(("COLLIDER_", "COL_")):
@@ -1047,6 +1055,12 @@ class ExportKN5(bpy.types.Operator, ExportHelper):
         default=False
     )
 
+    visible_only: BoolProperty(
+        name="Visible Objects Only",
+        description="Exclude hidden objects and disabled/hidden collections (e.g. backups) from export",
+        default=True
+    )
+
     apply_modifiers: BoolProperty(
         name="Apply Modifiers",
         description="Apply modifiers to meshes during export",
@@ -1096,6 +1110,7 @@ class ExportKN5(bpy.types.Operator, ExportHelper):
         box.prop(self, "version")
         box.prop(self, "texture_mode")
         box.prop(self, "selection_only")
+        box.prop(self, "visible_only")
         box.prop(self, "exclude_collider")
         box.prop(self, "exclude_lods")
         box.prop(self, "apply_modifiers")
@@ -1144,6 +1159,7 @@ class ExportKN5(bpy.types.Operator, ExportHelper):
             "version": int(self.version),
             "texture_mode": self.texture_mode,
             "selection_only": self.selection_only,
+            "visible_only": self.visible_only,
             "exclude_collider": self.exclude_collider,
             "exclude_lods": self.exclude_lods,
             "apply_modifiers": self.apply_modifiers,

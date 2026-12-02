@@ -5225,10 +5225,16 @@ class KN5_OT_DetectLightMeshes(bpy.types.Operator):
             _REVERSE_KEYWORDS | _EXTRA_KEYWORDS | _EMITTER_CORE_TOKENS
         )
 
+        lod_tags = ("LOD_B", "LOD_C", "LOD_D", "LODB", "LODC", "LODD")
         found = 0
         sorted_objs = sorted(context.scene.objects, key=lambda o: o.name.lower())
         for obj in sorted_objs:
             if obj.type != 'MESH':
+                continue
+            up_name = obj.name.upper()
+            if any(f"_{t}" in up_name for t in lod_tags) or any(
+                any(t in c.name.upper() for t in lod_tags) for c in obj.users_collection
+            ):
                 continue
 
             name_lower = obj.name.lower()
@@ -5426,6 +5432,19 @@ def _import_lights_from_file(context, filepath: str):
     return len(lights_props.entries), brake_idx, light_idx, csp_count
 
 
+def _object_world_center(obj):
+    """Return world position, falling back to mesh bounding-box center when origin is at (0,0,0)."""
+    if not obj:
+        return mathutils.Vector((0.0, 0.0, 0.0))
+    trans = obj.matrix_world.translation
+    if abs(trans.x) > 1e-4 or abs(trans.y) > 1e-4:
+        return trans
+    if obj.type == 'MESH' and obj.data and len(obj.data.vertices) > 0:
+        pts = [obj.matrix_world @ mathutils.Vector(c) for c in obj.bound_box]
+        return sum(pts, mathutils.Vector((0.0, 0.0, 0.0))) / len(pts)
+    return trans
+
+
 def _export_lights_to_file(context, filepath: str):
     """Write lights.ini and all CSP [EMISSIVE_*] sections to extension/ext_config.ini."""
     lights_props = context.scene.kn5_lights
@@ -5511,8 +5530,9 @@ def _export_lights_to_file(context, filepath: str):
                 mname = te.mesh_name.strip() or (te.mesh_object.name if te.mesh_object else "")
                 up = mname.upper()
                 obj = te.mesh_object or context.scene.objects.get(mname)
-                pos_x = obj.matrix_world.translation.x if obj else 0.0
-                pos_y = obj.matrix_world.translation.y if obj else 0.0
+                wc = _object_world_center(obj)
+                pos_x = wc.x
+                pos_y = wc.y
                 is_left = ("LEFT" in up or "_LF" in up or "_LR" in up or "SOL" in up or "_L_" in up or up.endswith(("_L", ".L")) or pos_x > 0.05)
                 is_side = ("WING" in up or "SIDE" in up or "CAMURLUK" in up or (abs(pos_y) < 1.1 and abs(pos_x) > 0.5))
                 is_rear = ("REAR" in up or "BACK" in up or "ARKA" in up or "_LR" in up or "_RR" in up or pos_y > 1.1)
@@ -5556,13 +5576,13 @@ def _export_lights_to_file(context, filepath: str):
                 mname = de.mesh_name.strip() or (de.mesh_object.name if de.mesh_object else "")
                 obj = de.mesh_object or context.scene.objects.get(mname)
                 if obj:
-                    xs.append(obj.matrix_world.translation.x)
+                    xs.append(_object_world_center(obj).x)
             center_x = sum(xs) / len(xs) if xs else 0.345
             for de in dash_turn_entries:
                 mname = de.mesh_name.strip() or (de.mesh_object.name if de.mesh_object else "")
                 up = mname.upper()
                 obj = de.mesh_object or context.scene.objects.get(mname)
-                pos_x = obj.matrix_world.translation.x if obj else center_x
+                pos_x = _object_world_center(obj).x if obj else center_x
                 if "LEFT" in up or "SOL" in up or up.endswith(("_L", ".L")):
                     is_left = True
                 elif "RIGHT" in up or "SAG" in up or up.endswith(("_R", ".R")):
@@ -7054,6 +7074,104 @@ class KN5_UL_IniEntryList(bpy.types.UIList):
         return flt_flags, flt_neworder
 
 
+class KN5_OT_GenerateLODs(bpy.types.Operator):
+    """Auto-generate decimated LOD_B, LOD_C, and LOD_D collections from visible car meshes."""
+    bl_idname = "kn5.generate_lods"
+    bl_label = "Auto-Generate LODs (B/C/D)"
+    bl_description = "Creates decimated LOD_B, LOD_C, and LOD_D collections ready for Batch Export LODs"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    ratio_b: FloatProperty(name="LOD B Ratio", default=0.45, min=0.05, max=0.95)
+    ratio_c: FloatProperty(name="LOD C Ratio", default=0.20, min=0.02, max=0.80)
+    ratio_d: FloatProperty(name="LOD D Ratio", default=0.08, min=0.01, max=0.50)
+
+    def execute(self, context):
+        lod_tags = ("LOD_B", "LOD_C", "LOD_D", "LODB", "LODC", "LODD")
+        skip_prefixes = ("COLLIDER", "COL_", "ARROW_", "NEEDLE_", "PEDAL_", "DASH_", "SIGNAL_")
+
+        # Gather visible source meshes from non-LOD collections
+        sources = []
+        for obj in context.scene.objects:
+            if obj.type != 'MESH' or not obj.data or obj.name.startswith("__"):
+                continue
+            try:
+                if obj.hide_viewport or not obj.visible_get():
+                    continue
+            except Exception:
+                if obj.hide_viewport:
+                    continue
+            up = obj.name.upper()
+            if up.startswith(skip_prefixes) or any(f"_{t}" in up for t in lod_tags):
+                continue
+            if any(any(t in c.name.upper() for t in lod_tags) for c in obj.users_collection):
+                continue
+            sources.append(obj)
+
+        if not sources:
+            self.report({'WARNING'}, "No visible source car meshes found for LOD generation.")
+            return {'CANCELLED'}
+
+        interior_prefixes = ("INT_", "DASHBOARD_", "HANDBRAKE", "SHIFT_", "STEER", "SEAT", "MIRROR_C")
+        specs = [
+            ("LOD_B", self.ratio_b, False),
+            ("LOD_C", self.ratio_c, True),
+            ("LOD_D", self.ratio_d, True),
+        ]
+
+        created_counts = {}
+        for col_name, ratio, skip_interior in specs:
+            col = bpy.data.collections.get(col_name)
+            if not col:
+                col = bpy.data.collections.new(col_name)
+                context.scene.collection.children.link(col)
+            else:
+                for old_o in list(col.objects):
+                    col.objects.unlink(old_o)
+                    if old_o.type == 'MESH' and f"_{col_name}" in old_o.name.upper():
+                        bpy.data.objects.remove(old_o, do_unlink=True)
+
+            count = 0
+            linked_wheels = set()
+            for src in sources:
+                up = src.name.upper()
+                if skip_interior and up.startswith(interior_prefixes):
+                    continue
+                new_data = src.data.copy()
+                new_name = f"{src.name}_{col_name}"
+                new_data.name = new_name
+                new_obj = bpy.data.objects.new(new_name, new_data)
+                new_obj.matrix_world = src.matrix_world.copy()
+                if src.parent and src.parent.name.upper().startswith("WHEEL_"):
+                    new_obj.parent = src.parent
+                    new_obj.matrix_parent_inverse = src.matrix_parent_inverse.copy()
+                    if src.parent not in linked_wheels:
+                        try:
+                            col.objects.link(src.parent)
+                        except RuntimeError:
+                            pass
+                        linked_wheels.add(src.parent)
+                col.objects.link(new_obj)
+
+                if len(new_data.polygons) >= 40:
+                    mod = new_obj.modifiers.new(name="KN5_LOD_Decimate", type='DECIMATE')
+                    mod.ratio = ratio
+                    try:
+                        bpy.ops.object.select_all(action='DESELECT')
+                        new_obj.select_set(True)
+                        context.view_layer.objects.active = new_obj
+                        bpy.ops.object.modifier_apply(modifier=mod.name)
+                    except Exception:
+                        pass
+                count += 1
+
+            col.hide_viewport = True
+            created_counts[col_name] = count
+
+        summary = ", ".join(f"{k}:{v}" for k, v in created_counts.items())
+        self.report({'INFO'}, f"Generated LOD collections ({summary}). Ready for Batch Export LODs.")
+        return {'FINISHED'}
+
+
 REGISTER_CLASSES = (
     KN5_IniEntry,
     KN5_IniInspectorSceneProperties,
@@ -7124,6 +7242,7 @@ REGISTER_CLASSES = (
     KN5_OT_SyncInstrumentsIni,
     KN5_OT_CreateExhaustDummy,
     KN5_OT_SyncExhaustFlamesCSP,
+    KN5_OT_GenerateLODs,
 )
 
 

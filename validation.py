@@ -506,6 +506,30 @@ class KN5_OT_RunDiagnostics(bpy.types.Operator):
             item.fix_action = "kn5.auto_fix_scene"
             warn_c += 1
 
+        # Check scene materials with node-tree images but zero KN5 texture_slots
+        checked_mats = set()
+        for o in context.scene.objects:
+            if o.type != 'MESH':
+                continue
+            for s in o.material_slots:
+                m = s.material
+                if not m or m in checked_mats or m.name.startswith("__"):
+                    continue
+                checked_mats.add(m)
+                ac = getattr(m, "assettoCorsa", None)
+                if not ac or not getattr(m, "use_nodes", False) or not getattr(m, "node_tree", None):
+                    continue
+                has_node_imgs = any(n.type == 'TEX_IMAGE' and n.image for n in m.node_tree.nodes)
+                has_kn5_slots = any((ts.image or ts.override_filename) for ts in ac.texture_slots)
+                if has_node_imgs and not has_kn5_slots:
+                    item = diag.issues.add()
+                    item.message = f"Material '{m.name}' has Blender node texture(s) but empty KN5 slots -> Sync from Nodes"
+                    item.level = 'WARNING'
+                    item.category = 'TEXTURE'
+                    item.target_name = o.name
+                    item.fix_action = "kn5.sync_all_from_nodes"
+                    warn_c += 1
+
         diag.error_count = err_c
         diag.warning_count = warn_c
         diag.last_scan_time = time.strftime("%H:%M:%S")

@@ -650,8 +650,9 @@ class KN5_PT_CarCamerasPhysics(bpy.types.Panel):
         r_csp.operator("kn5.sync_exhaust_flames_csp", text="Exhaust Flames (CSP)", icon='LIGHT_SUN')
         r_csp.operator("kn5.sync_wipers_csp", text="Procedural Wipers (CSP)", icon='MOD_OCEAN')
         r_lod = col_x.row(align=True)
-        r_lod.operator("kn5.export_driver_knh", text="driver_base_pos.knh", icon='ARMATURE_DATA')
-        r_lod.operator("kn5.export_lod", text="LOD Models (B/C/D)", icon='ARROW_LEFTRIGHT')
+        r_lod.operator("kn5.generate_lods", text="Generate LODs (B/C/D)", icon='MOD_DECIM')
+        r_lod.operator("kn5.export_lod", text="Export LOD", icon='ARROW_LEFTRIGHT')
+        col_x.operator("kn5.export_driver_knh", text="driver_base_pos.knh", icon='ARMATURE_DATA')
         col_x.operator("kn5.generate_csp_config", text="Generate CSP Config (ext_config.ini)", icon='SCRIPT')
 
         # 6. Animation
@@ -750,7 +751,8 @@ def _draw_shader_studio_content(self, context):
     r_b1.operator("kn5.setup_glossy_paint_chrome", text="Apply Paint & Chrome", icon='COLOR')
     r_b2 = box_batch.row(align=True)
     r_b2.operator("kn5.sync_all_materials_nodes", text="Sync All to Nodes", icon='NODETREE')
-    audit_all = r_b2.operator("kn5.audit_repair_textures", text="Audit All Textures", icon='VIEWZOOM')
+    r_b2.operator("kn5.sync_all_from_nodes", text="Sync Slots from Nodes", icon='IMPORT')
+    audit_all = box_batch.operator("kn5.audit_repair_textures", text="Audit All Textures", icon='VIEWZOOM')
     audit_all.current_material = False
 
     if not mat:
