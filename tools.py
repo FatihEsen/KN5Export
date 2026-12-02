@@ -4672,7 +4672,7 @@ class KN5_OT_SetupTransparentMeshes(bpy.types.Operator):
 
 
 # ---------------------------------------------------------------------------
-# Lights.ini System - Auto-detect, Import, Export car lights configuration
+# Lights.ini & CSP System - Complete AC + CSP light categories, Import/Export
 # ---------------------------------------------------------------------------
 
 # Shaders and material name patterns that indicate emissive/light meshes
@@ -4692,18 +4692,215 @@ _REVERSE_KEYWORDS = {
     "reverse", "geri", "retro", "marcia_indietro", "rueckfahr", "back_light", "reverse_light", "rev_light"
 }
 _TURN_KEYWORDS = {
-    "turn", "signal", "blink", "intermitente", "wing_light", "indicator", "sinyal", "flasher", "hazard", "arrow"
+    "turn", "signal", "blink", "intermitente", "wing_light", "indicator", "sinyal", "flasher", "arrow"
 }
+_HAZARD_KEYWORDS = {"hazard", "dortlu", "dörtlü"}
+_DASH_TURN_KEYWORDS = {"signal_indicator", "turn_in", "dash_turn", "left_turn_in", "right_turn_in"}
+_DASH_KEYWORDS = {"dash_light", "dash_lights", "dash_backlight", "cluster_light", "gauge_light", "kadran_isik"}
+_HANDBRAKE_KEYWORDS = {"handbrake_ind", "handbrake_light", "elfreni", "el_freni", "park_brake_ind"}
+_ABS_KEYWORDS = {"abs_ind", "abs_warn", "dash_abs"}
+_TC_KEYWORDS = {"tc_ind", "traction_ind", "esc_ind", "esp_ind"}
+_OPENDOORS_KEYWORDS = {"opendoors", "open_door", "dome_light", "dome", "tavan", "interior_light", "cabin_light"}
+_PARKING_KEYWORDS = {"park", "parking", "position", "pos_light", "license_plate", "plaka", "tail_park"}
+_HIGHBEAM_KEYWORDS = {"highbeam", "high_beam", "uzun_far", "uzun"}
 _BRAKE_KEYWORDS = {
     "brake", "fren", "stop", "tail", "ferno", "glow_rear", "taillight", "rear_light", "arka_far", "stop_light"
 }
 _HEADLIGHT_KEYWORDS = {
-    "headlamp", "headlight", "faro", "lamp", "beam", "kisa", "uzun", "lowbeam", "highbeam", "far", "on_far", "ön_far"
+    "headlamp", "headlight", "faro", "lamp", "beam", "kisa", "lowbeam", "far", "on_far", "ön_far"
 }
 _EXTRA_KEYWORDS = {
-    "extra", "interior_light", "ambient", "ambiyans", "tavan", "dome", "strobe", "cakar", "çakar"
+    "extra", "ambient", "ambiyans", "strobe", "cakar", "çakar"
 }
 _DISC_KEYWORDS = {"disc", "disk", "rotor", "caliper", "kaliper", "pinza", "pad", "disco"}
+
+# Unified specification for every supported AC + CSP light type.
+# Enum numbers 0..8 are preserved for backward compatibility with existing .blend files.
+_LIGHT_TYPE_SPECS = {
+    'HEADLIGHT': {
+        "num": 0, "label": "Headlight", "enum_label": "Headlight (Lowbeam)",
+        "desc": "Main headlight / lowbeam (lights.ini [LIGHT_N])",
+        "icon": 'LIGHT_SUN', "group": 'EXTERIOR',
+        "color": "200,200,100", "csp_intensity": 20, "csp_prefix": "EMISSIVE_HEADLIGHT_",
+        "location": "FRONT", "cast_light": 1, "vanilla": 'LIGHT',
+    },
+    'HIGHBEAM': {
+        "num": 9, "label": "High Beam", "enum_label": "High Beam (CSP)",
+        "desc": "High beam / flasher headlights (CSP [EMISSIVE_HIGHBEAM_N])",
+        "icon": 'LIGHT_SPOT', "group": 'EXTERIOR',
+        "color": "255,250,235", "csp_intensity": 30, "csp_prefix": "EMISSIVE_HIGHBEAM_",
+        "location": "FRONT", "cast_light": 1, "vanilla": None,
+    },
+    'PARKING': {
+        "num": 10, "label": "Parking/Tail", "enum_label": "Parking / Position / Plate (CSP)",
+        "desc": "Parking, tail position & license plate lights (CSP [EMISSIVE_PARKING_LIGHTS_N])",
+        "icon": 'LIGHT_HEMI', "group": 'EXTERIOR',
+        "color": "255,220,160", "csp_intensity": 8, "csp_prefix": "EMISSIVE_PARKING_LIGHTS_",
+        "location": "REAR", "cast_light": 0, "vanilla": None,
+    },
+    'DRL': {
+        "num": 3, "label": "DRL", "enum_label": "DRL (Daytime Running)",
+        "desc": "Daytime Running Lights / Angel Eyes (CSP [EMISSIVE_DRL_N] + lights.ini)",
+        "icon": 'LIGHT_HEMI', "group": 'EXTERIOR',
+        "color": "220,230,255", "csp_intensity": 10, "csp_prefix": "EMISSIVE_DRL_",
+        "location": "FRONT", "cast_light": 0, "vanilla": 'LIGHT',
+    },
+    'BRAKE': {
+        "num": 1, "label": "Brake", "enum_label": "Brake (BRAKE)",
+        "desc": "Brake / stop light (lights.ini [BRAKE_N])",
+        "icon": 'COLORSET_01_VEC', "group": 'EXTERIOR',
+        "color": "220,0,0", "csp_intensity": 30, "csp_prefix": "EMISSIVE_BRAKE_",
+        "location": "REAR", "cast_light": 1, "vanilla": 'BRAKE',
+    },
+    'REVERSE': {
+        "num": 6, "label": "Reverse", "enum_label": "Reverse (CSP)",
+        "desc": "Reverse gear light (CSP [EMISSIVE_REVERSE_N])",
+        "icon": 'DRIVER', "group": 'EXTERIOR',
+        "color": "220,220,220", "csp_intensity": 20, "csp_prefix": "EMISSIVE_REVERSE_",
+        "location": "REAR", "cast_light": 1, "vanilla": None,
+    },
+    'TURN': {
+        "num": 2, "label": "Signal", "enum_label": "Turn Signal Exterior (CSP)",
+        "desc": "Exterior turn signal (Front/Side/Back L/R + Hazard)",
+        "icon": 'COLORSET_09_VEC', "group": 'EXTERIOR',
+        "color": "255,120,0", "csp_intensity": 25, "csp_prefix": "EMISSIVE_TURNSIGNAL_",
+        "location": "FRONT", "cast_light": 0, "vanilla": 'LIGHT',
+    },
+    'HAZARD': {
+        "num": 11, "label": "Hazard", "enum_label": "Hazard Switch / Lamp (CSP)",
+        "desc": "Hazard flasher switch/lamp (CSP [EMISSIVE_HAZARD_N])",
+        "icon": 'ERROR', "group": 'EXTERIOR',
+        "color": "255,60,0", "csp_intensity": 10, "csp_prefix": "EMISSIVE_HAZARD_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+    },
+    'FOG_FRONT': {
+        "num": 4, "label": "Front Fog", "enum_label": "Front Fog (CSP Extra A)",
+        "desc": "Front fog lights (CSP [EMISSIVE_FOG_LIGHTS_N] + ACT_AS_EXTRA_A)",
+        "icon": 'LIGHT_SPOT', "group": 'EXTERIOR',
+        "color": "255,255,220", "csp_intensity": 25, "csp_prefix": "EMISSIVE_FOG_LIGHTS_",
+        "location": "FRONT", "cast_light": 1, "vanilla": 'LIGHT',
+        "extra_lines": ("ACT_AS_EXTRA_A = 1",),
+    },
+    'FOG_REAR': {
+        "num": 5, "label": "Rear Fog", "enum_label": "Rear Fog (CSP Extra B)",
+        "desc": "Rear fog lights (CSP [EMISSIVE_FOG_REAR_N] + ACT_AS_EXTRA_B)",
+        "icon": 'COLORSET_02_VEC', "group": 'EXTERIOR',
+        "color": "255,10,10", "csp_intensity": 20, "csp_prefix": "EMISSIVE_FOG_REAR_",
+        "location": "REAR", "cast_light": 0, "vanilla": 'LIGHT',
+        "extra_lines": ("ACT_AS_EXTRA_B = 1",),
+    },
+    'OPENDOORS': {
+        "num": 12, "label": "Door/Cabin", "enum_label": "Door / Dome Light (CSP)",
+        "desc": "Interior dome / door open courtesy light (CSP [EMISSIVE_OPENDOORS_N])",
+        "icon": 'HOME', "group": 'EXTERIOR',
+        "color": "255,235,190", "csp_intensity": 8, "csp_prefix": "EMISSIVE_OPENDOORS_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+    },
+    'DASH': {
+        "num": 13, "label": "Dash Light", "enum_label": "Dash Backlight (CSP)",
+        "desc": "Instrument cluster / button backlight (CSP [EMISSIVE_DASH_N])",
+        "icon": 'CONSOLE', "group": 'DASH',
+        "color": "255,180,80", "csp_intensity": 5, "csp_prefix": "EMISSIVE_DASH_",
+        "location": "NONE", "cast_light": 0, "vanilla": 'LIGHT',
+    },
+    'DASH_TURN': {
+        "num": 14, "label": "Dash Signal", "enum_label": "Dash Turn Arrow (CSP Green)",
+        "desc": "Cockpit left/right turn signal arrow indicator (Green, LOCATION=NONE)",
+        "icon": 'STRIP_COLOR_04', "group": 'DASH',
+        "color": "20,255,50", "csp_intensity": 8, "csp_prefix": "EMISSIVE_TURNSIGNAL_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+        "extra_lines": ("TOGGLE_VISIBILITY = 0",),
+    },
+    'HANDBRAKE': {
+        "num": 15, "label": "Handbrake", "enum_label": "Handbrake Indicator (CSP)",
+        "desc": "Dashboard handbrake warning light (CSP [EMISSIVE_HANDBRAKE_N])",
+        "icon": 'CANCEL', "group": 'DASH',
+        "color": "255,20,20", "csp_intensity": 6, "csp_prefix": "EMISSIVE_HANDBRAKE_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+    },
+    'ABS': {
+        "num": 16, "label": "ABS Warn", "enum_label": "ABS Indicator (CSP)",
+        "desc": "Dashboard ABS warning/active indicator (CSP [EMISSIVE_ABS_N])",
+        "icon": 'INFO', "group": 'DASH',
+        "color": "255,160,0", "csp_intensity": 6, "csp_prefix": "EMISSIVE_ABS_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+    },
+    'TRACTIONCONTROL': {
+        "num": 17, "label": "TC Warn", "enum_label": "TC / ESC Indicator (CSP)",
+        "desc": "Dashboard traction control indicator (CSP [EMISSIVE_TRACTIONCONTROL_N])",
+        "icon": 'MOD_PHYSICS', "group": 'DASH',
+        "color": "255,160,0", "csp_intensity": 6, "csp_prefix": "EMISSIVE_TRACTIONCONTROL_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+    },
+    'EXTRA_A': {
+        "num": 7, "label": "Extra A", "enum_label": "Extra A (CSP Alt+Num7)",
+        "desc": "CSP Extra Switch A ([EMISSIVE_EXTRA_A_N])",
+        "icon": 'LIGHT_AREA', "group": 'EXTRA',
+        "color": "200,200,150", "csp_intensity": 15, "csp_prefix": "EMISSIVE_EXTRA_A_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+    },
+    'EXTRA_B': {
+        "num": 8, "label": "Extra B", "enum_label": "Extra B (CSP Alt+Num8)",
+        "desc": "CSP Extra Switch B ([EMISSIVE_EXTRA_B_N])",
+        "icon": 'LIGHT_POINT', "group": 'EXTRA',
+        "color": "200,200,200", "csp_intensity": 15, "csp_prefix": "EMISSIVE_EXTRA_B_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+    },
+    'EXTRA_C': {
+        "num": 18, "label": "Extra C", "enum_label": "Extra C (CSP Switch)",
+        "desc": "CSP Extra Switch C ([EMISSIVE_EXTRA_C_N])",
+        "icon": 'LIGHT_POINT', "group": 'EXTRA',
+        "color": "200,220,255", "csp_intensity": 15, "csp_prefix": "EMISSIVE_EXTRA_C_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+    },
+    'EXTRA_D': {
+        "num": 19, "label": "Extra D", "enum_label": "Extra D (CSP Switch)",
+        "desc": "CSP Extra Switch D ([EMISSIVE_EXTRA_D_N])",
+        "icon": 'LIGHT_POINT', "group": 'EXTRA',
+        "color": "255,200,160", "csp_intensity": 15, "csp_prefix": "EMISSIVE_EXTRA_D_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+    },
+    'EXTRA_E': {
+        "num": 20, "label": "Extra E", "enum_label": "Extra E (CSP Switch)",
+        "desc": "CSP Extra Switch E ([EMISSIVE_EXTRA_E_N])",
+        "icon": 'LIGHT_POINT', "group": 'EXTRA',
+        "color": "180,255,200", "csp_intensity": 15, "csp_prefix": "EMISSIVE_EXTRA_E_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+    },
+    'EXTRA_F': {
+        "num": 21, "label": "Extra F", "enum_label": "Extra F (CSP Switch)",
+        "desc": "CSP Extra Switch F ([EMISSIVE_EXTRA_F_N])",
+        "icon": 'LIGHT_POINT', "group": 'EXTRA',
+        "color": "255,180,220", "csp_intensity": 15, "csp_prefix": "EMISSIVE_EXTRA_F_",
+        "location": "NONE", "cast_light": 0, "vanilla": None,
+    },
+}
+
+_LIGHT_ENUM_ITEMS = [
+    (k, v["enum_label"], v["desc"], v["icon"], v["num"])
+    for k, v in _LIGHT_TYPE_SPECS.items()
+]
+
+
+def _format_rgb3(color_str: str, fallback: str = "200,200,100") -> str:
+    """Return R,G,B (first 3 numeric channels) for vanilla lights.ini."""
+    raw = (color_str or "").strip() or fallback
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if len(parts) >= 3:
+        return f"{parts[0]},{parts[1]},{parts[2]}"
+    return fallback
+
+
+def _format_rgba4(color_str: str, default_intensity: int = 15, fallback: str = "200,200,100") -> str:
+    """Return R, G, B, Intensity for CSP ext_config.ini."""
+    raw = (color_str or "").strip() or fallback
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if len(parts) >= 4:
+        return f"{parts[0]}, {parts[1]}, {parts[2]}, {parts[3]}"
+    if len(parts) == 3:
+        return f"{parts[0]}, {parts[1]}, {parts[2]}, {default_intensity}"
+    fb = _format_rgb3(fallback).split(",")
+    return f"{fb[0]}, {fb[1]}, {fb[2]}, {default_intensity}"
 
 
 def _is_disc_or_wheel_part(mesh_name: str, mat_name: str = "", obj=None) -> bool:
@@ -4731,60 +4928,50 @@ def _guess_light_type(mesh_name: str, mat_name: str) -> str:
         return "HEADLIGHT"
     combined = (mesh_name + " " + mat_name).lower()
 
-    # 1. Reverse light (Geri vites)
+    if any(kw in combined for kw in _DASH_TURN_KEYWORDS):
+        return "DASH_TURN"
+    if any(kw in combined for kw in _DASH_KEYWORDS) or ("dash" in combined and ("backlight" in combined or "cluster" in combined)):
+        return "DASH"
+    if any(kw in combined for kw in _HANDBRAKE_KEYWORDS) or "handbrake" in combined:
+        return "HANDBRAKE"
+    if any(kw in combined for kw in _ABS_KEYWORDS):
+        return "ABS"
+    if any(kw in combined for kw in _TC_KEYWORDS) or "traction" in combined or "tcs" in combined:
+        return "TRACTIONCONTROL"
+    if any(kw in combined for kw in _HAZARD_KEYWORDS):
+        return "HAZARD"
+    if any(kw in combined for kw in _OPENDOORS_KEYWORDS):
+        return "OPENDOORS"
     if any(kw in combined for kw in _REVERSE_KEYWORDS):
         return "REVERSE"
-
-    # 2. Turn signals (Sinyaller)
     if any(kw in combined for kw in _TURN_KEYWORDS):
         return "TURN"
-
-    # 3. Rear fog light (Arka sis farı)
     if any(kw in combined for kw in _FOG_REAR_KEYWORDS) or ("fog" in combined and any(r in combined for r in ["rear", "back", "arka"])):
         return "FOG_REAR"
-
-    # 4. Front fog light (Ön sis farı)
     if any(kw in combined for kw in _FOG_FRONT_KEYWORDS):
         return "FOG_FRONT"
-
-    # 5. DRL (Daytime Running Light / Gündüz Farı)
     if any(kw in combined for kw in _DRL_KEYWORDS):
         return "DRL"
-
-    # 6. Extra lights (CSP Extra Switches / Tavan / Çakar)
+    if any(kw in combined for kw in _PARKING_KEYWORDS):
+        return "PARKING"
+    if any(kw in combined for kw in _HIGHBEAM_KEYWORDS):
+        return "HIGHBEAM"
+    for suffix in ("c", "d", "e", "f"):
+        if f"extra_{suffix}" in combined or f"extra {suffix}" in combined:
+            return f"EXTRA_{suffix.upper()}"
     if any(kw in combined for kw in _EXTRA_KEYWORDS):
         return "EXTRA_A"
-
-    # 7. Brake lights (Fren / Stop)
     if any(kw in combined for kw in _BRAKE_KEYWORDS):
         return "BRAKE"
-
-    # 8. Headlights (Ön farlar)
     if any(kw in combined for kw in _HEADLIGHT_KEYWORDS):
         return "HEADLIGHT"
-
     return "HEADLIGHT"
 
 
 def _default_color_for_type(light_type: str) -> str:
     """Returns a sensible default COLOR value for a given light type."""
-    if light_type == "BRAKE":
-        return "220,0,0"
-    elif light_type == "TURN":
-        return "200,50,0"
-    elif light_type == "DRL":
-        return "220,230,255"
-    elif light_type == "FOG_FRONT":
-        return "200,200,120"
-    elif light_type == "FOG_REAR":
-        return "255,10,10"
-    elif light_type == "REVERSE":
-        return "220,220,220"
-    elif light_type == "EXTRA_A":
-        return "200,200,150"
-    elif light_type == "EXTRA_B":
-        return "200,200,200"
-    return "200,200,100"
+    spec = _LIGHT_TYPE_SPECS.get(light_type)
+    return spec["color"] if spec else "200,200,100"
 
 
 def _light_mesh_poll(self, obj):
@@ -4800,10 +4987,8 @@ def _select_light_mesh_in_viewport(context, entry):
         obj = context.scene.objects.get(entry.mesh_name)
     if obj and obj.name in context.scene.objects:
         try:
-            # Deselect all currently selected objects
             for o in context.selected_objects:
                 o.select_set(False)
-            # Select target object & make it active
             obj.select_set(True)
             context.view_layer.objects.active = obj
         except Exception:
@@ -4823,7 +5008,7 @@ def _on_light_active_index_changed(self, context):
 
 
 class KN5_LightEntry(bpy.types.PropertyGroup):
-    """A single light entry for the lights.ini system."""
+    """A single light entry for Assetto Corsa lights.ini and CSP ext_config.ini."""
     mesh_name: StringProperty(name="Mesh Name", default="")
     mesh_object: PointerProperty(
         name="Mesh",
@@ -4834,21 +5019,11 @@ class KN5_LightEntry(bpy.types.PropertyGroup):
     )
     light_type: EnumProperty(
         name="Type",
-        items=[
-            ('HEADLIGHT', "Headlight (LIGHT)", "Far / Headlight - Main toggle light"),
-            ('BRAKE', "Brake (BRAKE)", "Fren / Brake light - Activates on braking"),
-            ('TURN', "Turn/Signal (CSP)", "Sinyal / Turn indicator (Left/Right/Hazard)"),
-            ('DRL', "DRL (Gündüz Farı)", "Gündüz Farı / Daytime Running Lights (LED/Angel Eyes)"),
-            ('FOG_FRONT', "Front Fog (Ön Sis)", "Ön Sis Farı / Front Fog lights (CSP Extra A)"),
-            ('FOG_REAR', "Rear Fog (Arka Sis)", "Arka Sis Farı / Rear Fog lights (CSP Extra B)"),
-            ('REVERSE', "Reverse (Geri Vites)", "Geri Vites Lambası / Reverse light"),
-            ('EXTRA_A', "Extra A (CSP Switch)", "CSP Ekstra Aydınlatma A (Alt+Num7)"),
-            ('EXTRA_B', "Extra B (CSP Switch)", "CSP Ekstra Aydınlatma B (Alt+Num8)"),
-        ],
+        items=_LIGHT_ENUM_ITEMS,
         default='HEADLIGHT',
     )
     color: StringProperty(name="Color", default="200,200,100",
-                          description="RGB color intensity (e.g. 200,200,100)")
+                          description="RGB or RGB,Intensity (e.g. 200,200,100 or 20,255,50,8)")
     off_color: StringProperty(name="Off Color", default="",
                               description="Color when light is off (optional, e.g. 1.7,0,0)")
     pitline: BoolProperty(name="Pitline", default=False,
@@ -4858,17 +5033,32 @@ class KN5_LightEntry(bpy.types.PropertyGroup):
 
 
 class KN5_LightsSceneProperties(bpy.types.PropertyGroup):
-    """Scene-level collection of light entries."""
+    """Scene-level collection of light entries and filter controls."""
     entries: bpy.props.CollectionProperty(type=KN5_LightEntry)
     active_index: IntProperty(
         name="Active Light",
         default=0,
         update=_on_light_active_index_changed
     )
+    search_query: StringProperty(
+        name="Search",
+        default="",
+        description="Filter lights by mesh name or type",
+    )
+    filter_group: EnumProperty(
+        name="Group",
+        items=[
+            ('ALL', "All", "Show all light entries"),
+            ('EXTERIOR', "Exterior", "Headlights, brake, turn, fog, DRL, reverse, parking"),
+            ('DASH', "Dash", "Cockpit backlight, turn arrows, handbrake, ABS, TC"),
+            ('EXTRA', "Extra", "CSP Extra A–F switches"),
+        ],
+        default='ALL',
+    )
 
 
 class KN5_OT_SelectLightMesh(bpy.types.Operator):
-    """Select and focus the chosen light mesh in the 3D Viewport."""
+    """Select and focus the chosen light mesh in the 3D Viewport and detail editor."""
     bl_idname = "kn5.select_light_mesh"
     bl_label = "Select Light Mesh in 3D View"
     bl_description = "Selects and highlights the chosen light mesh in the 3D Viewport"
@@ -4882,51 +5072,74 @@ class KN5_OT_SelectLightMesh(bpy.types.Operator):
             return {'CANCELLED'}
         idx = self.index if self.index >= 0 else lights_props.active_index
         if 0 <= idx < len(lights_props.entries):
+            if lights_props.active_index != idx:
+                lights_props.active_index = idx
             entry = lights_props.entries[idx]
             _select_light_mesh_in_viewport(context, entry)
             return {'FINISHED'}
         return {'CANCELLED'}
 
 
+def _init_light_entry_from_obj(entry, obj, light_type=None):
+    """Populate a KN5_LightEntry from a mesh object and guessed/explicit type."""
+    entry.mesh_name = obj.name
+    entry.mesh_object = obj
+    mat = obj.active_material
+    mat_name = mat.name if mat else ""
+    lt = light_type or _guess_light_type(obj.name, mat_name)
+    entry.light_type = lt
+    entry.color = _default_color_for_type(lt)
+    if lt == "BRAKE":
+        entry.off_color = "1.7,0,0"
+    elif lt == "TURN":
+        entry.pitline = True
+        entry.special = True
+
+
 class KN5_OT_DetectLightMeshes(bpy.types.Operator):
     """Auto-detect light meshes in the scene and populate the light list."""
     bl_idname = "kn5.detect_light_meshes"
     bl_label = "Auto-Detect Light Meshes"
-    bl_description = "Scans meshes starting with 'light_' (and GL/emissive materials) and builds a light entry list"
+    bl_description = "Scans light_* meshes, dashboard indicators, and GL/emissive materials to build the light list"
     bl_options = {'REGISTER', 'UNDO'}
 
     only_prefix: BoolProperty(
         name="Only light_ Prefix",
-        default=True,
-        description="Only detect mesh objects whose names start with 'light_' (Case-insensitive)",
+        default=False,
+        description="Only detect mesh objects whose names start with 'light_' (case-insensitive)",
     )
 
     def execute(self, context):
         lights_props = context.scene.kn5_lights
-        # Keep track of existing entries to avoid duplicates
         existing_names = {e.mesh_name for e in lights_props.entries}
+
+        all_keywords = (
+            _HEADLIGHT_KEYWORDS | _HIGHBEAM_KEYWORDS | _PARKING_KEYWORDS |
+            (_BRAKE_KEYWORDS - {"rear"}) | _TURN_KEYWORDS | _HAZARD_KEYWORDS |
+            _DASH_TURN_KEYWORDS | _DASH_KEYWORDS | _HANDBRAKE_KEYWORDS |
+            _ABS_KEYWORDS | _TC_KEYWORDS | _OPENDOORS_KEYWORDS |
+            _DRL_KEYWORDS | _FOG_FRONT_KEYWORDS | _FOG_REAR_KEYWORDS |
+            _REVERSE_KEYWORDS | _EXTRA_KEYWORDS
+        )
 
         found = 0
         sorted_objs = sorted(context.scene.objects, key=lambda o: o.name.lower())
         for obj in sorted_objs:
             if obj.type != 'MESH':
                 continue
-            # Skip any brake disc, caliper, rotor, or wheel component
             if _is_disc_or_wheel_part(obj.name, "", obj):
                 continue
 
             name_lower = obj.name.lower()
-            is_light_prefixed = name_lower.startswith("light_")
+            is_light_prefixed = name_lower.startswith(("light_", "signal_indicator", "dash_light"))
 
-            # Sadece light_ ile başlayan objeleri al
-            if self.only_prefix and not is_light_prefixed:
+            if self.only_prefix and not name_lower.startswith("light_"):
                 continue
 
             mesh_name = obj.name
             if mesh_name in existing_names:
                 continue
 
-            # Check materials and shaders
             mat_name = ""
             shader_match = False
             for slot in obj.material_slots:
@@ -4948,44 +5161,466 @@ class KN5_OT_DetectLightMeshes(bpy.types.Operator):
                     shader_match = True
                     break
 
-            all_keywords = (
-                _HEADLIGHT_KEYWORDS | (_BRAKE_KEYWORDS - {"rear"}) | _TURN_KEYWORDS |
-                _DRL_KEYWORDS | _FOG_FRONT_KEYWORDS | _FOG_REAR_KEYWORDS | _REVERSE_KEYWORDS | _EXTRA_KEYWORDS
-            )
             name_match = any(
                 keyword in (obj.name + " " + mat_name).lower()
                 for keyword in all_keywords
             )
 
-            # Eşleşme kabul: ya prefix uyumu ya da shader/keyword uyumu
             if is_light_prefixed or shader_match or name_match:
                 entry = lights_props.entries.add()
-                entry.mesh_name = mesh_name
-                entry.mesh_object = obj
-                lt = _guess_light_type(mesh_name, mat_name)
-                entry.light_type = lt
-                entry.color = _default_color_for_type(lt)
-                if lt == "BRAKE":
-                    entry.off_color = "1.7,0,0"
-                elif lt == "TURN":
-                    entry.pitline = True
-                    entry.special = True
+                _init_light_entry_from_obj(entry, obj)
                 existing_names.add(mesh_name)
                 found += 1
 
-        prefix_note = " (sadece 'light_' ile başlayanlar)" if self.only_prefix else ""
+        prefix_note = " ('light_' prefix)" if self.only_prefix else ""
         if found == 0:
-            self.report({'WARNING'}, f"Işık objesi bulunamadı{prefix_note}. Obje isimlerinin 'light_' ile başladığından emin olun.")
+            self.report({'WARNING'}, f"No new light meshes detected{prefix_note}.")
         else:
-            self.report({'INFO'}, f"{found} ışık objesi algılandı{prefix_note}.")
+            self.report({'INFO'}, f"Detected {found} light mesh(es){prefix_note}.")
+        return {'FINISHED'}
+
+
+def _resolve_car_lights_ini_path(context) -> Optional[str]:
+    """Return <car_dir>/data/lights.ini path if car directory can be resolved."""
+    data_dir = find_car_data_dir(context)
+    if data_dir:
+        return os.path.join(data_dir, "lights.ini")
+    car_dir = find_car_directory(context)
+    if car_dir:
+        return os.path.join(car_dir, "data", "lights.ini")
+    return None
+
+
+def _import_lights_from_file(context, filepath: str):
+    """Load entries from lights.ini and adjacent extension/ext_config.ini."""
+    config = configparser.ConfigParser(inline_comment_prefixes=(';', '#'), strict=False)
+    config.optionxform = str
+    try:
+        config.read(filepath, encoding='utf-8')
+    except Exception:
+        config.read(filepath, encoding='latin-1')
+
+    lights_props = context.scene.kn5_lights
+    lights_props.entries.clear()
+
+    brake_idx = 0
+    light_idx = 0
+
+    for section in config.sections():
+        sec_upper = section.upper()
+        if sec_upper == "HEADER":
+            continue
+
+        raw_name = config.get(section, "NAME", fallback="")
+        color = config.get(section, "COLOR", fallback="200,200,100").strip()
+        off_color = config.get(section, "OFF_COLOR", fallback="").strip()
+        pitline = config.get(section, "PITLINE", fallback="0").strip() == "1"
+        special = config.get(section, "SPECIAL", fallback="0").strip() == "1"
+        is_brake_flag = config.get(section, "BRAKE", fallback="0").strip() == "1"
+        is_rev_flag = config.get(section, "REVERSE", fallback="0").strip() == "1"
+
+        if not raw_name:
+            continue
+
+        for mname in (p.strip() for p in raw_name.split(",") if p.strip()):
+            entry = lights_props.entries.add()
+            entry.mesh_name = mname
+            entry.mesh_object = context.scene.objects.get(mname)
+            entry.color = color
+            entry.off_color = off_color
+            entry.pitline = pitline
+            entry.special = special
+
+            if sec_upper.startswith("BRAKE") or is_brake_flag:
+                entry.light_type = 'BRAKE'
+                brake_idx += 1
+            elif is_rev_flag:
+                entry.light_type = 'REVERSE'
+                light_idx += 1
+            else:
+                mat_name = ""
+                if entry.mesh_object and entry.mesh_object.active_material:
+                    mat_name = entry.mesh_object.active_material.name
+                if special or pitline:
+                    entry.light_type = 'TURN'
+                else:
+                    entry.light_type = _guess_light_type(mname, mat_name)
+                light_idx += 1
+
+    # Import all CSP [EMISSIVE_*] entries from extension/ext_config.ini
+    csp_count = 0
+    car_dir = os.path.dirname(os.path.abspath(filepath))
+    if os.path.basename(car_dir).lower() == "data":
+        car_dir = os.path.dirname(car_dir)
+    ext_ini_path = os.path.join(car_dir, "extension", "ext_config.ini")
+    if os.path.exists(ext_ini_path):
+        csp_cfg = configparser.ConfigParser(inline_comment_prefixes=(';', '#'), strict=False)
+        csp_cfg.optionxform = str
+        try:
+            csp_cfg.read(ext_ini_path, encoding='utf-8')
+        except Exception:
+            csp_cfg.read(ext_ini_path, encoding='latin-1')
+
+        mesh_to_entry = {e.mesh_name: e for e in lights_props.entries}
+        csp_prefix_map = [
+            ("EMISSIVE_HEADLIGHT_", "HEADLIGHT"),
+            ("EMISSIVE_HIGHBEAM_", "HIGHBEAM"),
+            ("EMISSIVE_PARKING_LIGHTS_", "PARKING"),
+            ("EMISSIVE_DRL_", "DRL"),
+            ("EMISSIVE_FOG_LIGHTS_", "FOG_FRONT"),
+            ("EMISSIVE_FOG_FRONT_", "FOG_FRONT"),
+            ("EMISSIVE_FOG_REAR_", "FOG_REAR"),
+            ("EMISSIVE_BRAKE_", "BRAKE"),
+            ("EMISSIVE_REVERSE_", "REVERSE"),
+            ("EMISSIVE_TURNSIGNAL_", "TURN"),
+            ("EMISSIVE_HAZARD_", "HAZARD"),
+            ("EMISSIVE_OPENDOORS_", "OPENDOORS"),
+            ("EMISSIVE_DASH_", "DASH"),
+            ("EMISSIVE_HANDBRAKE_", "HANDBRAKE"),
+            ("EMISSIVE_ABS_", "ABS"),
+            ("EMISSIVE_TRACTIONCONTROL_", "TRACTIONCONTROL"),
+            ("EMISSIVE_EXTRA_A_", "EXTRA_A"),
+            ("EMISSIVE_EXTRA_B_", "EXTRA_B"),
+            ("EMISSIVE_EXTRA_C_", "EXTRA_C"),
+            ("EMISSIVE_EXTRA_D_", "EXTRA_D"),
+            ("EMISSIVE_EXTRA_E_", "EXTRA_E"),
+            ("EMISSIVE_EXTRA_F_", "EXTRA_F"),
+        ]
+
+        for sec in csp_cfg.sections():
+            sec_up = sec.upper()
+            matched_type = None
+            for prefix, l_type in csp_prefix_map:
+                if sec_up.startswith(prefix):
+                    matched_type = l_type
+                    break
+            if not matched_type:
+                continue
+
+            m_names = csp_cfg.get(sec, "NAME", fallback="")
+            color_val = csp_cfg.get(sec, "COLOR", fallback="").strip()
+            loc_val = csp_cfg.get(sec, "LOCATION", fallback="").strip().upper()
+            if matched_type == "FOG_FRONT" and csp_cfg.get(sec, "ACT_AS_EXTRA_B", fallback="0").strip() == "1":
+                matched_type = "FOG_REAR"
+
+            for item in m_names.split(","):
+                clean_m = item.strip()
+                if not clean_m:
+                    continue
+                eff_type = matched_type
+                if matched_type == "TURN" and (loc_val == "NONE" or any(k in clean_m.lower() for k in _DASH_TURN_KEYWORDS)):
+                    eff_type = "DASH_TURN"
+
+                if clean_m in mesh_to_entry:
+                    mesh_to_entry[clean_m].light_type = eff_type
+                    if color_val:
+                        mesh_to_entry[clean_m].color = color_val
+                else:
+                    new_e = lights_props.entries.add()
+                    new_e.mesh_name = clean_m
+                    new_e.mesh_object = context.scene.objects.get(clean_m)
+                    new_e.light_type = eff_type
+                    new_e.color = color_val if color_val else _default_color_for_type(eff_type)
+                    mesh_to_entry[clean_m] = new_e
+                    csp_count += 1
+
+    return len(lights_props.entries), brake_idx, light_idx, csp_count
+
+
+def _export_lights_to_file(context, filepath: str):
+    """Write lights.ini and all CSP [EMISSIVE_*] sections to extension/ext_config.ini."""
+    lights_props = context.scene.kn5_lights
+    lines = [
+        "[HEADER]",
+        "VERSION=3",
+        "FLASHING_BLINK_TIME=0.5",
+        "FLASHING_REPEAT=8",
+        "",
+    ]
+
+    brake_idx = 0
+    light_idx = 0
+    csp_groups = {k: [] for k in _LIGHT_TYPE_SPECS}
+
+    for entry in lights_props.entries:
+        mesh_name = entry.mesh_name.strip() or (entry.mesh_object.name if entry.mesh_object else "")
+        if not mesh_name:
+            continue
+        lt = entry.light_type
+        spec = _LIGHT_TYPE_SPECS.get(lt, _LIGHT_TYPE_SPECS['HEADLIGHT'])
+        rgb3 = _format_rgb3(entry.color, spec["color"])
+
+        if lt in csp_groups:
+            csp_groups[lt].append(entry)
+
+        vanilla_sec = spec.get("vanilla")
+        if vanilla_sec == 'BRAKE':
+            lines.append(f"[BRAKE_{brake_idx}]")
+            brake_idx += 1
+            lines.append(f"NAME={mesh_name}")
+            lines.append(f"COLOR={rgb3}")
+            if entry.off_color:
+                lines.append(f"OFF_COLOR={entry.off_color}")
+            lines.append("")
+        elif vanilla_sec == 'LIGHT':
+            lines.append(f"[LIGHT_{light_idx}]")
+            light_idx += 1
+            lines.append(f"NAME={mesh_name}")
+            lines.append(f"COLOR={rgb3}")
+            if entry.off_color:
+                lines.append(f"OFF_COLOR={entry.off_color}")
+            if lt == 'TURN' or entry.pitline:
+                lines.append("PITLINE=1")
+            if lt == 'TURN' or entry.special:
+                lines.append("SPECIAL=1")
+            lines.append("")
+
+    os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
+    with open(filepath, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+    # Build CSP ext_config.ini sections for all CSP-managed types
+    csp_types_active = any(
+        csp_groups[k] for k in _LIGHT_TYPE_SPECS
+        if k not in ('HEADLIGHT', 'BRAKE')
+    )
+    csp_count = 0
+    if csp_types_active:
+        car_dir = find_car_directory(context)
+        if not car_dir:
+            car_dir = os.path.dirname(os.path.abspath(filepath))
+            if os.path.basename(car_dir).lower() == "data":
+                car_dir = os.path.dirname(car_dir)
+        ext_dir = os.path.join(car_dir, "extension")
+        os.makedirs(ext_dir, exist_ok=True)
+        ext_ini_path = os.path.join(ext_dir, "ext_config.ini")
+
+        csp_blocks = [
+            "; ==============================================================================",
+            "; CSP LIGHTS & EMISSIVES (Generated by KN5 Studio)",
+            "; ==============================================================================",
+        ]
+
+        # 1. Exterior Turn Signals (Left / Right, Front / Side / Back)
+        idx_l = 0
+        idx_r = 0
+        turn_entries = csp_groups['TURN']
+        if turn_entries:
+            left_front, left_side, left_rear = [], [], []
+            right_front, right_side, right_rear = [], [], []
+            for te in turn_entries:
+                mname = te.mesh_name.strip() or (te.mesh_object.name if te.mesh_object else "")
+                up = mname.upper()
+                obj = te.mesh_object or context.scene.objects.get(mname)
+                pos_x = obj.matrix_world.translation.x if obj else 0.0
+                pos_y = obj.matrix_world.translation.y if obj else 0.0
+                is_left = ("LEFT" in up or "_LF" in up or "_LR" in up or "SOL" in up or "_L_" in up or up.endswith(("_L", ".L")) or pos_x > 0.05)
+                is_side = ("WING" in up or "SIDE" in up or "CAMURLUK" in up or (abs(pos_y) < 1.1 and abs(pos_x) > 0.5))
+                is_rear = ("REAR" in up or "BACK" in up or "ARKA" in up or "_LR" in up or "_RR" in up or pos_y > 1.1)
+                target_list = (left_rear if is_rear else (left_side if is_side else left_front)) if is_left else \
+                              (right_rear if is_rear else (right_side if is_side else right_front))
+                if mname and mname not in target_list:
+                    target_list.append(mname)
+
+            turn_color = _format_rgba4(turn_entries[0].color, _LIGHT_TYPE_SPECS['TURN']["csp_intensity"], _LIGHT_TYPE_SPECS['TURN']["color"])
+            for loc_tag, m_list in [("FRONT", left_front), ("SIDE", left_side), ("BACK", left_rear)]:
+                if m_list:
+                    csp_blocks.extend([
+                        f"[EMISSIVE_TURNSIGNAL_LEFT_{idx_l}]",
+                        f"NAME = {', '.join(m_list)}",
+                        f"COLOR = {turn_color}",
+                        "LAG = 0.1",
+                        "SIMULATE_HEATING = 0",
+                        f"LOCATION = {loc_tag}\n",
+                    ])
+                    idx_l += 1
+                    csp_count += len(m_list)
+            for loc_tag, m_list in [("FRONT", right_front), ("SIDE", right_side), ("BACK", right_rear)]:
+                if m_list:
+                    csp_blocks.extend([
+                        f"[EMISSIVE_TURNSIGNAL_RIGHT_{idx_r}]",
+                        f"NAME = {', '.join(m_list)}",
+                        f"COLOR = {turn_color}",
+                        "LAG = 0.1",
+                        "SIMULATE_HEATING = 0",
+                        f"LOCATION = {loc_tag}\n",
+                    ])
+                    idx_r += 1
+                    csp_count += len(m_list)
+
+        # 2. Dashboard / Cockpit Turn Signal Indicators (Left / Right, LOCATION=NONE, CAST_LIGHT=0)
+        dash_turn_entries = csp_groups['DASH_TURN']
+        if dash_turn_entries:
+            dt_left, dt_right = [], []
+            xs = []
+            for de in dash_turn_entries:
+                mname = de.mesh_name.strip() or (de.mesh_object.name if de.mesh_object else "")
+                obj = de.mesh_object or context.scene.objects.get(mname)
+                if obj:
+                    xs.append(obj.matrix_world.translation.x)
+            center_x = sum(xs) / len(xs) if xs else 0.345
+            for de in dash_turn_entries:
+                mname = de.mesh_name.strip() or (de.mesh_object.name if de.mesh_object else "")
+                up = mname.upper()
+                obj = de.mesh_object or context.scene.objects.get(mname)
+                pos_x = obj.matrix_world.translation.x if obj else center_x
+                if "LEFT" in up or "SOL" in up or up.endswith(("_L", ".L")):
+                    is_left = True
+                elif "RIGHT" in up or "SAG" in up or up.endswith(("_R", ".R")):
+                    is_left = False
+                else:
+                    is_left = pos_x >= center_x
+                (dt_left if is_left else dt_right).append(mname)
+
+            dt_spec = _LIGHT_TYPE_SPECS['DASH_TURN']
+            dt_color = _format_rgba4(dash_turn_entries[0].color, dt_spec["csp_intensity"], dt_spec["color"])
+            if dt_left:
+                csp_blocks.extend([
+                    f"[EMISSIVE_TURNSIGNAL_LEFT_{idx_l}]",
+                    f"NAME = {', '.join(dt_left)}",
+                    f"COLOR = {dt_color}",
+                    "LAG = 0.05",
+                    "SIMULATE_HEATING = 0",
+                    "CAST_LIGHT = 0",
+                    "TOGGLE_VISIBILITY = 0",
+                    "LOCATION = NONE\n",
+                ])
+                csp_count += len(dt_left)
+            if dt_right:
+                csp_blocks.extend([
+                    f"[EMISSIVE_TURNSIGNAL_RIGHT_{idx_r}]",
+                    f"NAME = {', '.join(dt_right)}",
+                    f"COLOR = {dt_color}",
+                    "LAG = 0.05",
+                    "SIMULATE_HEATING = 0",
+                    "CAST_LIGHT = 0",
+                    "TOGGLE_VISIBILITY = 0",
+                    "LOCATION = NONE\n",
+                ])
+                csp_count += len(dt_right)
+
+        # 3. All other standard CSP light types emitted uniformly via _LIGHT_TYPE_SPECS
+        simple_csp_order = (
+            'HIGHBEAM', 'PARKING', 'DRL', 'FOG_FRONT', 'FOG_REAR', 'REVERSE',
+            'HAZARD', 'OPENDOORS', 'DASH', 'HANDBRAKE', 'ABS', 'TRACTIONCONTROL',
+            'EXTRA_A', 'EXTRA_B', 'EXTRA_C', 'EXTRA_D', 'EXTRA_E', 'EXTRA_F',
+        )
+        for lt_key in simple_csp_order:
+            entries_for_type = csp_groups.get(lt_key, [])
+            if not entries_for_type:
+                continue
+            spec = _LIGHT_TYPE_SPECS[lt_key]
+            names = [e.mesh_name.strip() or (e.mesh_object.name if e.mesh_object else "") for e in entries_for_type]
+            clean_names = [n for n in names if n]
+            if not clean_names:
+                continue
+            rgba = _format_rgba4(entries_for_type[0].color, spec["csp_intensity"], spec["color"])
+            csp_blocks.append(f"[{spec['csp_prefix']}0]")
+            csp_blocks.append(f"NAME = {', '.join(clean_names)}")
+            csp_blocks.append(f"COLOR = {rgba}")
+            csp_blocks.append("LAG = 0.05" if spec["group"] == 'DASH' else "LAG = 0.1")
+            csp_blocks.append("SIMULATE_HEATING = 0")
+            if spec.get("cast_light", 1) == 0:
+                csp_blocks.append("CAST_LIGHT = 0")
+            if spec.get("location"):
+                csp_blocks.append(f"LOCATION = {spec['location']}")
+            for extra_line in spec.get("extra_lines", ()):
+                csp_blocks.append(extra_line)
+            csp_blocks.append("")
+            csp_count += len(clean_names)
+
+        existing_ext = ""
+        if os.path.exists(ext_ini_path):
+            with open(ext_ini_path, "r", encoding="utf-8", errors="ignore") as ef:
+                existing_ext = ef.read()
+
+        managed_prefixes = (
+            "[EMISSIVE_TURNSIGNAL_",
+            "[EMISSIVE_HIGHBEAM_",
+            "[EMISSIVE_PARKING_LIGHTS_",
+            "[EMISSIVE_REVERSE_",
+            "[EMISSIVE_DRL_",
+            "[EMISSIVE_FOG_",
+            "[EMISSIVE_HAZARD_",
+            "[EMISSIVE_OPENDOORS_",
+            "[EMISSIVE_DASH_",
+            "[EMISSIVE_HANDBRAKE_",
+            "[EMISSIVE_ABS_",
+            "[EMISSIVE_TRACTIONCONTROL_",
+            "[EMISSIVE_EXTRA_A_",
+            "[EMISSIVE_EXTRA_B_",
+            "[EMISSIVE_EXTRA_C_",
+            "[EMISSIVE_EXTRA_D_",
+            "[EMISSIVE_EXTRA_E_",
+            "[EMISSIVE_EXTRA_F_",
+            "; ==============================================================================",
+            "; CSP LIGHTS & EMISSIVES",
+            "; CSP TURN SIGNALS",
+        )
+        cleaned_ext_lines = []
+        skipping = False
+        for eline in existing_ext.splitlines():
+            trimmed = eline.strip()
+            if any(trimmed.startswith(p) for p in managed_prefixes):
+                skipping = True
+                continue
+            elif trimmed.startswith("[") and skipping:
+                skipping = False
+            if not skipping:
+                cleaned_ext_lines.append(eline)
+
+        base_ext_text = "\n".join(cleaned_ext_lines).rstrip()
+        final_ext_text = (base_ext_text + "\n\n" if base_ext_text else "") + "\n".join(csp_blocks) + "\n"
+        with open(ext_ini_path, "w", encoding="utf-8") as ef:
+            ef.write(final_ext_text)
+
+    return brake_idx, light_idx, csp_count
+
+
+class KN5_OT_QuickLoadLights(bpy.types.Operator):
+    """Load data/lights.ini and extension/ext_config.ini from the active car folder in 1 click."""
+    bl_idname = "kn5.quick_load_lights"
+    bl_label = "Load Car Lights"
+    bl_description = "Instantly loads lights.ini and CSP ext_config.ini lights from the active car folder"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        path = _resolve_car_lights_ini_path(context)
+        if not path or not os.path.exists(path):
+            self.report({'WARNING'}, "data/lights.ini not found in active car folder. Use Import... to browse.")
+            return {'CANCELLED'}
+        total, brk, lgt, csp = _import_lights_from_file(context, path)
+        self.report({'INFO'}, f"Loaded {total} light(s) ({brk} brake, {lgt} light, {csp} CSP) from active car.")
+        return {'FINISHED'}
+
+
+class KN5_OT_QuickSaveLights(bpy.types.Operator):
+    """Save current light list directly to data/lights.ini and extension/ext_config.ini in 1 click."""
+    bl_idname = "kn5.quick_save_lights"
+    bl_label = "Save Car Lights"
+    bl_description = "Instantly writes lights.ini and CSP ext_config.ini into the active car folder"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        lights_props = context.scene.kn5_lights
+        if len(lights_props.entries) == 0:
+            self.report({'WARNING'}, "No light entries to save. Run Auto-Detect or Load first.")
+            return {'CANCELLED'}
+        path = _resolve_car_lights_ini_path(context)
+        if not path:
+            self.report({'WARNING'}, "Active car data/ folder not detected. Use Export... to choose path.")
+            return {'CANCELLED'}
+        brk, lgt, csp = _export_lights_to_file(context, path)
+        csp_info = f" + {csp} CSP" if csp else ""
+        self.report({'INFO'}, f"Saved {brk} brake + {lgt} light{csp_info} → {path}")
         return {'FINISHED'}
 
 
 class KN5_OT_ImportLightsINI(bpy.types.Operator, ImportHelper):
-    """Import an existing lights.ini and populate the light entry list."""
+    """Import an existing lights.ini (and ext_config.ini) and populate the light entry list."""
     bl_idname = "kn5.import_lights_ini"
     bl_label = "Import lights.ini"
-    bl_description = "Reads an existing lights.ini file and loads entries into the editor"
+    bl_description = "Reads an existing lights.ini and CSP ext_config.ini into the editor"
     bl_options = {'REGISTER', 'UNDO'}
 
     filename_ext = ".ini"
@@ -4995,125 +5630,16 @@ class KN5_OT_ImportLightsINI(bpy.types.Operator, ImportHelper):
         if not os.path.exists(self.filepath):
             self.report({'ERROR'}, f"File not found: {self.filepath}")
             return {'CANCELLED'}
-
-        config = configparser.ConfigParser()
-        config.optionxform = str  # Preserve case
-        try:
-            config.read(self.filepath, encoding='utf-8')
-        except Exception:
-            config.read(self.filepath, encoding='latin-1')
-
-        lights_props = context.scene.kn5_lights
-        lights_props.entries.clear()
-
-        brake_idx = 0
-        light_idx = 0
-
-        for section in config.sections():
-            sec_upper = section.upper()
-            if sec_upper == "HEADER":
-                continue
-
-            name = config.get(section, "NAME", fallback="")
-            color = config.get(section, "COLOR", fallback="200,200,100")
-            off_color = config.get(section, "OFF_COLOR", fallback="")
-            pitline = config.get(section, "PITLINE", fallback="0") == "1"
-            special = config.get(section, "SPECIAL", fallback="0") == "1"
-
-            if not name:
-                continue
-
-            entry = lights_props.entries.add()
-            entry.mesh_name = name
-            entry.mesh_object = context.scene.objects.get(name)
-            entry.color = color
-            entry.off_color = off_color
-            entry.pitline = pitline
-            entry.special = special
-
-            if sec_upper.startswith("BRAKE"):
-                entry.light_type = 'BRAKE'
-                brake_idx += 1
-            else:
-                # Guess from name & properties
-                mname_low = name.lower()
-                if special or pitline or any(kw in mname_low for kw in _TURN_KEYWORDS):
-                    entry.light_type = 'TURN'
-                elif any(kw in mname_low for kw in _DRL_KEYWORDS):
-                    entry.light_type = 'DRL'
-                elif any(kw in mname_low for kw in _FOG_REAR_KEYWORDS) or ("fog" in mname_low and any(r in mname_low for r in ["rear", "arka"])):
-                    entry.light_type = 'FOG_REAR'
-                elif any(kw in mname_low for kw in _FOG_FRONT_KEYWORDS):
-                    entry.light_type = 'FOG_FRONT'
-                elif any(kw in mname_low for kw in _REVERSE_KEYWORDS):
-                    entry.light_type = 'REVERSE'
-                else:
-                    entry.light_type = 'HEADLIGHT'
-                light_idx += 1
-
-        # Check and import additional CSP lights from extension/ext_config.ini if present
-        try:
-            car_dir = os.path.dirname(os.path.abspath(self.filepath))
-            if os.path.basename(car_dir).lower() == "data":
-                car_dir = os.path.dirname(car_dir)
-            ext_ini_path = os.path.join(car_dir, "extension", "ext_config.ini")
-            if os.path.exists(ext_ini_path):
-                csp_cfg = configparser.ConfigParser()
-                csp_cfg.optionxform = str
-                try:
-                    csp_cfg.read(ext_ini_path, encoding='utf-8')
-                except Exception:
-                    csp_cfg.read(ext_ini_path, encoding='latin-1')
-
-                mesh_to_entry = {e.mesh_name: e for e in lights_props.entries}
-                csp_type_map = [
-                    ("EMISSIVE_REVERSE_", "REVERSE"),
-                    ("EMISSIVE_DRL_", "DRL"),
-                    ("EMISSIVE_FOG_FRONT_", "FOG_FRONT"),
-                    ("EMISSIVE_FOG_REAR_", "FOG_REAR"),
-                    ("EMISSIVE_EXTRA_A_", "EXTRA_A"),
-                    ("EMISSIVE_EXTRA_B_", "EXTRA_B"),
-                ]
-
-                for sec in csp_cfg.sections():
-                    sec_up = sec.upper()
-                    matched_type = None
-                    for prefix, l_type in csp_type_map:
-                        if sec_up.startswith(prefix):
-                            matched_type = l_type
-                            break
-                    if matched_type:
-                        m_names = csp_cfg.get(sec, "NAME", fallback="")
-                        color_val = csp_cfg.get(sec, "COLOR", fallback="")
-                        for item in m_names.split(","):
-                            clean_m = item.strip()
-                            if not clean_m:
-                                continue
-                            if clean_m in mesh_to_entry:
-                                mesh_to_entry[clean_m].light_type = matched_type
-                            else:
-                                new_e = lights_props.entries.add()
-                                new_e.mesh_name = clean_m
-                                new_e.mesh_object = context.scene.objects.get(clean_m)
-                                new_e.light_type = matched_type
-                                if color_val:
-                                    new_e.color = color_val.split(";")[0].strip()
-                                else:
-                                    new_e.color = _default_color_for_type(matched_type)
-                                mesh_to_entry[clean_m] = new_e
-        except Exception as e:
-            print(f"Error checking ext_config.ini during import: {e}")
-
-        total = len(lights_props.entries)
-        self.report({'INFO'}, f"Imported {total} light entries ({brake_idx} brake, {light_idx} headlight/other/CSP).")
+        total, brk, lgt, csp = _import_lights_from_file(context, self.filepath)
+        self.report({'INFO'}, f"Imported {total} light entries ({brk} brake, {lgt} light, {csp} CSP).")
         return {'FINISHED'}
 
 
 class KN5_OT_ExportLightsINI(bpy.types.Operator, ExportHelper):
-    """Export the current light list to a lights.ini file."""
+    """Export the current light list to a lights.ini (and CSP ext_config.ini) file."""
     bl_idname = "kn5.export_lights_ini"
     bl_label = "Export lights.ini"
-    bl_description = "Writes light entries to an Assetto Corsa lights.ini file"
+    bl_description = "Writes light entries to Assetto Corsa lights.ini and CSP ext_config.ini"
     bl_options = {'REGISTER', 'UNDO'}
 
     filename_ext = ".ini"
@@ -5141,303 +5667,83 @@ class KN5_OT_ExportLightsINI(bpy.types.Operator, ExportHelper):
             self.report({'WARNING'}, "No light entries to export. Use Auto-Detect first.")
             return {'CANCELLED'}
 
-        lines = []
-        lines.append("[HEADER]")
-        lines.append("VERSION=3")
-        lines.append("FLASHING_BLINK_TIME=0.5")
-        lines.append("FLASHING_REPEAT=8")
-        lines.append("")
-
-        brake_idx = 0
-        light_idx = 0
-        turn_entries = []
-        reverse_entries = []
-        drl_entries = []
-        fog_front_entries = []
-        fog_rear_entries = []
-        extra_a_entries = []
-        extra_b_entries = []
-
-        for entry in lights_props.entries:
-            mesh_name = entry.mesh_name.strip() or (
-                entry.mesh_object.name if entry.mesh_object else "")
-            if not mesh_name:
-                continue
-            if entry.light_type == 'BRAKE':
-                lines.append(f"[BRAKE_{brake_idx}]")
-                brake_idx += 1
-                lines.append(f"NAME={mesh_name}")
-                lines.append(f"COLOR={entry.color}")
-                if entry.off_color:
-                    lines.append(f"OFF_COLOR={entry.off_color}")
-                lines.append("")
-            elif entry.light_type == 'TURN':
-                turn_entries.append(entry)
-                lines.append(f"[LIGHT_{light_idx}]")
-                light_idx += 1
-                lines.append(f"NAME={mesh_name}")
-                lines.append(f"COLOR={entry.color}")
-                if entry.off_color:
-                    lines.append(f"OFF_COLOR={entry.off_color}")
-                lines.append("PITLINE=1")
-                lines.append("SPECIAL=1")
-                lines.append("")
-            elif entry.light_type == 'REVERSE':
-                # Do NOT put reverse light in vanilla lights.ini [LIGHT_x] to avoid it turning on with headlights
-                reverse_entries.append(entry)
-            elif entry.light_type == 'DRL':
-                drl_entries.append(entry)
-                # Include in vanilla lights.ini as [LIGHT_x] so vanilla AC headlights light them up
-                lines.append(f"[LIGHT_{light_idx}]")
-                light_idx += 1
-                lines.append(f"NAME={mesh_name}")
-                lines.append(f"COLOR={entry.color}")
-                if entry.off_color:
-                    lines.append(f"OFF_COLOR={entry.off_color}")
-                lines.append("")
-            elif entry.light_type == 'FOG_FRONT':
-                fog_front_entries.append(entry)
-                lines.append(f"[LIGHT_{light_idx}]")
-                light_idx += 1
-                lines.append(f"NAME={mesh_name}")
-                lines.append(f"COLOR={entry.color}")
-                if entry.off_color:
-                    lines.append(f"OFF_COLOR={entry.off_color}")
-                lines.append("")
-            elif entry.light_type == 'FOG_REAR':
-                fog_rear_entries.append(entry)
-                lines.append(f"[LIGHT_{light_idx}]")
-                light_idx += 1
-                lines.append(f"NAME={mesh_name}")
-                lines.append(f"COLOR={entry.color}")
-                if entry.off_color:
-                    lines.append(f"OFF_COLOR={entry.off_color}")
-                lines.append("")
-            elif entry.light_type == 'EXTRA_A':
-                extra_a_entries.append(entry)
-            elif entry.light_type == 'EXTRA_B':
-                extra_b_entries.append(entry)
-            else:  # HEADLIGHT
-                lines.append(f"[LIGHT_{light_idx}]")
-                light_idx += 1
-                lines.append(f"NAME={mesh_name}")
-                lines.append(f"COLOR={entry.color}")
-                if entry.off_color:
-                    lines.append(f"OFF_COLOR={entry.off_color}")
-                if entry.pitline:
-                    lines.append("PITLINE=1")
-                if entry.special:
-                    lines.append("SPECIAL=1")
-                lines.append("")
-
-        with open(self.filepath, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines))
-
-        # If CSP extended lights are present, configure them in extension/ext_config.ini
-        has_csp = bool(turn_entries or reverse_entries or drl_entries or fog_front_entries or fog_rear_entries or extra_a_entries or extra_b_entries)
-        csp_count = 0
-        if has_csp:
-            try:
-                car_dir = find_car_directory(context)
-                if not car_dir:
-                    car_dir = os.path.dirname(os.path.abspath(self.filepath))
-                    if os.path.basename(car_dir).lower() == "data":
-                        car_dir = os.path.dirname(car_dir)
-                ext_dir = os.path.join(car_dir, "extension")
-                os.makedirs(ext_dir, exist_ok=True)
-                ext_ini_path = os.path.join(ext_dir, "ext_config.ini")
-
-                csp_blocks = [
-                    "; ==============================================================================",
-                    "; CSP LIGHTS & EMISSIVES (Generated by KN5 Studio)",
-                    "; =============================================================================="
-                ]
-
-                # 1. Turn signals (Left / Right / Hazard)
-                if turn_entries:
-                    left_front, left_side, left_rear = [], [], []
-                    right_front, right_side, right_rear = [], [], []
-
-                    for te in turn_entries:
-                        mname = te.mesh_name.strip() or (te.mesh_object.name if te.mesh_object else "")
-                        up = mname.upper()
-                        obj = te.mesh_object or context.scene.objects.get(mname)
-                        pos_x = obj.matrix_world.translation.x if obj else 0.0
-                        pos_y = obj.matrix_world.translation.y if obj else 0.0
-
-                        is_left = ("LEFT" in up or "_LF" in up or "_LR" in up or "SOL" in up or "_L_" in up or up.endswith(("_L", ".L")) or pos_x > 0.05)
-                        is_side = ("WING" in up or "SIDE" in up or "CAMURLUK" in up or abs(pos_y) < 1.1)
-                        is_rear = ("REAR" in up or "BACK" in up or "ARKA" in up or "_LR" in up or "_RR" in up or pos_y > 1.1)
-
-                        target_list = (left_rear if is_rear else (left_side if is_side else left_front)) if is_left else \
-                                      (right_rear if is_rear else (right_side if is_side else right_front))
-                        if mname not in target_list:
-                            target_list.append(mname)
-
-                    idx_l = 0
-                    for loc_tag, m_list in [("FRONT", left_front), ("SIDE", left_side), ("BACK", left_rear)]:
-                        if m_list:
-                            csp_blocks.append(f"[EMISSIVE_TURNSIGNAL_LEFT_{idx_l}]")
-                            csp_blocks.append(f"NAME = {', '.join(m_list)}")
-                            csp_blocks.append("COLOR = 25, 10, 0, 15")
-                            csp_blocks.append("LAG = 0.1")
-                            csp_blocks.append("SIMULATE_HEATING = 0")
-                            csp_blocks.append(f"LOCATION = {loc_tag}\n")
-                            idx_l += 1
-                            csp_count += 1
-
-                    idx_r = 0
-                    for loc_tag, m_list in [("FRONT", right_front), ("SIDE", right_side), ("BACK", right_rear)]:
-                        if m_list:
-                            csp_blocks.append(f"[EMISSIVE_TURNSIGNAL_RIGHT_{idx_r}]")
-                            csp_blocks.append(f"NAME = {', '.join(m_list)}")
-                            csp_blocks.append("COLOR = 25, 10, 0, 15")
-                            csp_blocks.append("LAG = 0.1")
-                            csp_blocks.append("SIMULATE_HEATING = 0")
-                            csp_blocks.append(f"LOCATION = {loc_tag}\n")
-                            idx_r += 1
-                            csp_count += 1
-
-                # 2. Reverse light (Geri vites)
-                if reverse_entries:
-                    rev_names = [re.mesh_name.strip() or (re.mesh_object.name if re.mesh_object else "") for re in reverse_entries]
-                    clean_rev = [n for n in rev_names if n]
-                    if clean_rev:
-                        csp_blocks.append("[EMISSIVE_REVERSE_0]")
-                        csp_blocks.append(f"NAME = {', '.join(clean_rev)}")
-                        csp_blocks.append("COLOR = 220, 220, 220, 15")
-                        csp_blocks.append("LAG = 0.1")
-                        csp_blocks.append("SIMULATE_HEATING = 0.1\n")
-                        csp_count += len(clean_rev)
-
-                # 3. DRL (Daytime Running Lights / Gündüz Farı)
-                if drl_entries:
-                    drl_names = [de.mesh_name.strip() or (de.mesh_object.name if de.mesh_object else "") for de in drl_entries]
-                    clean_drl = [n for n in drl_names if n]
-                    if clean_drl:
-                        csp_blocks.append("[EMISSIVE_DRL_0]")
-                        csp_blocks.append(f"NAME = {', '.join(clean_drl)}")
-                        csp_blocks.append("COLOR = 200, 210, 225, 10")
-                        csp_blocks.append("LAG = 0.05")
-                        csp_blocks.append("SIMULATE_HEATING = 0\n")
-                        csp_count += len(clean_drl)
-
-                # 4. Front Fog Lights (Ön Sis Farları - CSP Extra A switchable)
-                if fog_front_entries:
-                    ff_names = [fe.mesh_name.strip() or (fe.mesh_object.name if fe.mesh_object else "") for fe in fog_front_entries]
-                    clean_ff = [n for n in ff_names if n]
-                    if clean_ff:
-                        csp_blocks.append("[EMISSIVE_FOG_FRONT_0]")
-                        csp_blocks.append(f"NAME = {', '.join(clean_ff)}")
-                        csp_blocks.append("COLOR = 200, 200, 150, 15")
-                        csp_blocks.append("LAG = 0.1")
-                        csp_blocks.append("SIMULATE_HEATING = 0.2")
-                        csp_blocks.append("ACT_AS_EXTRA_A = 1\n")
-                        csp_count += len(clean_ff)
-
-                # 5. Rear Fog Lights (Arka Sis Farları - CSP Extra B switchable)
-                if fog_rear_entries:
-                    rf_names = [fe.mesh_name.strip() or (fe.mesh_object.name if fe.mesh_object else "") for fe in fog_rear_entries]
-                    clean_rf = [n for n in rf_names if n]
-                    if clean_rf:
-                        csp_blocks.append("[EMISSIVE_FOG_REAR_0]")
-                        csp_blocks.append(f"NAME = {', '.join(clean_rf)}")
-                        csp_blocks.append("COLOR = 255, 10, 10, 20")
-                        csp_blocks.append("LAG = 0.1")
-                        csp_blocks.append("SIMULATE_HEATING = 0.2")
-                        csp_blocks.append("ACT_AS_EXTRA_B = 1\n")
-                        csp_count += len(clean_rf)
-
-                # 6. Extra A (CSP Extra Switch A)
-                if extra_a_entries:
-                    ea_names = [e.mesh_name.strip() or (e.mesh_object.name if e.mesh_object else "") for e in extra_a_entries]
-                    clean_ea = [n for n in ea_names if n]
-                    if clean_ea:
-                        csp_blocks.append("[EMISSIVE_EXTRA_A_0]")
-                        csp_blocks.append(f"NAME = {', '.join(clean_ea)}")
-                        csp_blocks.append("COLOR = 200, 200, 150, 15")
-                        csp_blocks.append("LAG = 0.1")
-                        csp_blocks.append("SIMULATE_HEATING = 0.2\n")
-                        csp_count += len(clean_ea)
-
-                # 7. Extra B (CSP Extra Switch B)
-                if extra_b_entries:
-                    eb_names = [e.mesh_name.strip() or (e.mesh_object.name if e.mesh_object else "") for e in extra_b_entries]
-                    clean_eb = [n for n in eb_names if n]
-                    if clean_eb:
-                        csp_blocks.append("[EMISSIVE_EXTRA_B_0]")
-                        csp_blocks.append(f"NAME = {', '.join(clean_eb)}")
-                        csp_blocks.append("COLOR = 200, 200, 200, 15")
-                        csp_blocks.append("LAG = 0.1")
-                        csp_blocks.append("SIMULATE_HEATING = 0.2\n")
-                        csp_count += len(clean_eb)
-
-                existing_ext = ""
-                if os.path.exists(ext_ini_path):
-                    with open(ext_ini_path, "r", encoding="utf-8", errors="ignore") as ef:
-                        existing_ext = ef.read()
-
-                # Clean previous KN5 managed CSP light blocks
-                csp_prefixes = (
-                    "[EMISSIVE_TURNSIGNAL_",
-                    "[EMISSIVE_REVERSE_",
-                    "[EMISSIVE_DRL_",
-                    "[EMISSIVE_FOG_FRONT_",
-                    "[EMISSIVE_FOG_REAR_",
-                    "[EMISSIVE_EXTRA_A_",
-                    "[EMISSIVE_EXTRA_B_",
-                    "; ==============================================================================",
-                    "; CSP LIGHTS & EMISSIVES",
-                    "; CSP TURN SIGNALS",
-                )
-                cleaned_ext_lines = []
-                skipping = False
-                for eline in existing_ext.splitlines():
-                    trimmed = eline.strip()
-                    if any(trimmed.startswith(p) for p in csp_prefixes):
-                        skipping = True
-                        continue
-                    elif trimmed.startswith("[") and skipping:
-                        skipping = False
-                    if not skipping:
-                        cleaned_ext_lines.append(eline)
-
-                base_ext_text = "\n".join(cleaned_ext_lines).rstrip()
-                final_ext_text = (base_ext_text + "\n\n" if base_ext_text else "") + "\n".join(csp_blocks) + "\n"
-                with open(ext_ini_path, "w", encoding="utf-8") as ef:
-                    ef.write(final_ext_text)
-            except Exception as e:
-                print(f"Error updating CSP lights in ext_config.ini: {e}")
-
-        csp_info = f" (+ {csp_count} CSP ext_config.ini entries)" if has_csp else ""
+        brake_idx, light_idx, csp_count = _export_lights_to_file(context, self.filepath)
+        csp_info = f" (+ {csp_count} CSP ext_config.ini entries)" if csp_count else ""
         self.report({'INFO'}, f"Exported lights.ini: {brake_idx} brake + {light_idx} light entries{csp_info} → {self.filepath}")
         return {'FINISHED'}
 
 
 class KN5_OT_AddLightEntry(bpy.types.Operator):
-    """Add a new light entry manually."""
+    """Add selected viewport mesh(es) or a blank entry to the light list."""
     bl_idname = "kn5.add_light_entry"
     bl_label = "Add Light Entry"
+    bl_description = "Adds all selected mesh objects (or a blank entry if none selected) to the light list"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         lights_props = context.scene.kn5_lights
-        entry = lights_props.entries.add()
-        # If a mesh is selected, use its name
-        if context.active_object and context.active_object.type == 'MESH':
-            entry.mesh_name = context.active_object.name
-            entry.mesh_object = context.active_object
-            mat = context.active_object.active_material
-            mat_name = mat.name if mat else ""
-            lt = _guess_light_type(entry.mesh_name, mat_name)
-            entry.light_type = lt
-            entry.color = _default_color_for_type(lt)
-            if lt == "BRAKE":
-                entry.off_color = "1.7,0,0"
-            elif lt == "TURN":
-                entry.pitline = True
-                entry.special = True
-        lights_props.active_index = len(lights_props.entries) - 1
+        existing = {e.mesh_name for e in lights_props.entries}
+        selected_meshes = [o for o in context.selected_objects if o.type == 'MESH']
+        if not selected_meshes and context.active_object and context.active_object.type == 'MESH':
+            selected_meshes = [context.active_object]
+
+        added = 0
+        for obj in selected_meshes:
+            if obj.name in existing:
+                continue
+            entry = lights_props.entries.add()
+            _init_light_entry_from_obj(entry, obj)
+            existing.add(obj.name)
+            added += 1
+
+        if added == 0 and not selected_meshes:
+            lights_props.entries.add()
+            lights_props.active_index = len(lights_props.entries) - 1
+        elif added > 0:
+            lights_props.active_index = len(lights_props.entries) - 1
+            self.report({'INFO'}, f"Added {added} mesh(es) to light list.")
+        else:
+            self.report({'INFO'}, "Selected mesh(es) are already in the light list.")
+        return {'FINISHED'}
+
+
+class KN5_OT_ApplyLightQuickPreset(bpy.types.Operator):
+    """Apply a light type and sensible default color to the active light entry in 1 click."""
+    bl_idname = "kn5.apply_light_quick_preset"
+    bl_label = "Set Light Type Preset"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    light_type: StringProperty(name="Light Type", default="HEADLIGHT")
+
+    def execute(self, context):
+        lights_props = getattr(context.scene, "kn5_lights", None)
+        if not lights_props or not (0 <= lights_props.active_index < len(lights_props.entries)):
+            return {'CANCELLED'}
+        entry = lights_props.entries[lights_props.active_index]
+        lt = self.light_type
+        if lt not in _LIGHT_TYPE_SPECS:
+            return {'CANCELLED'}
+        entry.light_type = lt
+        entry.color = _default_color_for_type(lt)
+        entry.off_color = "1.7,0,0" if lt == "BRAKE" else ""
+        entry.pitline = (lt == "TURN")
+        entry.special = (lt == "TURN")
+        return {'FINISHED'}
+
+
+class KN5_OT_SetLightColorPreset(bpy.types.Operator):
+    """Set a common RGB light color preset on the active light entry in 1 click."""
+    bl_idname = "kn5.set_light_color_preset"
+    bl_label = "Set Light Color"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    color: StringProperty(name="Color", default="255,220,160")
+
+    def execute(self, context):
+        lights_props = getattr(context.scene, "kn5_lights", None)
+        if not lights_props or not (0 <= lights_props.active_index < len(lights_props.entries)):
+            return {'CANCELLED'}
+        lights_props.entries[lights_props.active_index].color = self.color
         return {'FINISHED'}
 
 
@@ -5517,7 +5823,7 @@ class KN5_OT_SortLightEntries(bpy.types.Operator):
 
 
 class KN5_UL_LightEntryList(bpy.types.UIList):
-    """UI list for light entries."""
+    """UI list for light entries with search/group filtering and green active indicator."""
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)
@@ -5525,37 +5831,15 @@ class KN5_UL_LightEntryList(bpy.types.UIList):
             m_text = item.mesh_name or (item.mesh_object.name if item.mesh_object else "")
             is_active_mesh = bool(active_obj and (active_obj.name == m_text or (item.mesh_object and item.mesh_object == active_obj)))
 
-            # Type icon
-            type_icons = {
-                'HEADLIGHT': 'LIGHT_SUN',
-                'BRAKE': 'COLORSET_01_VEC',
-                'TURN': 'COLORSET_09_VEC',
-                'DRL': 'LIGHT_HEMI',
-                'FOG_FRONT': 'LIGHT_SPOT',
-                'FOG_REAR': 'COLORSET_02_VEC',
-                'REVERSE': 'DRIVER',
-                'EXTRA_A': 'LIGHT_AREA',
-                'EXTRA_B': 'LIGHT_POINT',
-            }
-            ic = type_icons.get(item.light_type, 'LIGHT')
+            spec = _LIGHT_TYPE_SPECS.get(item.light_type, _LIGHT_TYPE_SPECS['HEADLIGHT'])
+            ic = spec["icon"]
             if is_active_mesh:
                 row.label(text="", icon='STRIP_COLOR_04')
             else:
                 row.label(text="", icon=ic)
 
             row.label(text=m_text)
-            type_labels = {
-                'HEADLIGHT': 'Headlight',
-                'BRAKE': 'Brake',
-                'TURN': 'Signal',
-                'DRL': 'DRL',
-                'FOG_FRONT': 'Front Fog',
-                'FOG_REAR': 'Rear Fog',
-                'REVERSE': 'Reverse',
-                'EXTRA_A': 'Extra A',
-                'EXTRA_B': 'Extra B',
-            }
-            type_text = type_labels.get(item.light_type, item.light_type)
+            type_text = spec["label"]
             if is_active_mesh:
                 row.label(text=type_text, icon='CHECKMARK')
             else:
@@ -5569,13 +5853,25 @@ class KN5_UL_LightEntryList(bpy.types.UIList):
         flt_flags = []
         flt_neworder = []
 
-        if items:
-            flt_neworder = [
-                i[0] for i in sorted(
-                    enumerate(items),
-                    key=lambda x: (x[1].mesh_name or (x[1].mesh_object.name if x[1].mesh_object else "")).lower()
-                )
-            ]
+        if not items:
+            return flt_flags, flt_neworder
+
+        query = (getattr(data, "search_query", "") or "").strip().lower()
+        group = getattr(data, "filter_group", "ALL") or "ALL"
+
+        for item in items:
+            m_text = (item.mesh_name or (item.mesh_object.name if item.mesh_object else "")).lower()
+            spec = _LIGHT_TYPE_SPECS.get(item.light_type, _LIGHT_TYPE_SPECS['HEADLIGHT'])
+            group_ok = (group == "ALL" or spec["group"] == group)
+            query_ok = (not query or query in m_text or query in spec["label"].lower() or query in item.light_type.lower())
+            flt_flags.append(self.bitflag_filter_item if (group_ok and query_ok) else 0)
+
+        flt_neworder = [
+            i[0] for i in sorted(
+                enumerate(items),
+                key=lambda x: (x[1].mesh_name or (x[1].mesh_object.name if x[1].mesh_object else "")).lower()
+            )
+        ]
 
         return flt_flags, flt_neworder
 
@@ -6702,9 +6998,13 @@ REGISTER_CLASSES = (
     KN5_LightEntry,
     KN5_LightsSceneProperties,
     KN5_OT_DetectLightMeshes,
+    KN5_OT_QuickLoadLights,
+    KN5_OT_QuickSaveLights,
     KN5_OT_ImportLightsINI,
     KN5_OT_ExportLightsINI,
     KN5_OT_AddLightEntry,
+    KN5_OT_ApplyLightQuickPreset,
+    KN5_OT_SetLightColorPreset,
     KN5_OT_RemoveLightEntry,
     KN5_OT_ClearLightEntries,
     KN5_OT_SortLightEntries,

@@ -60,13 +60,24 @@ One-click presets:
 ### 6. 📷 Cameras & Points (`.ini`)
 `camera.ini`, `cameras.ini`, `overlay.ini`, `audio_sources.ini` ⇄ Empties or mesh spline.
 
-### 7. 🪄 Extras for car modders
+### 7. 💡 Lighting System (AC `lights.ini` + CSP `ext_config.ini`)
+- **All 22 AC & CSP Light Categories**:
+  - **Exterior:** `HEADLIGHT`, `HIGHBEAM`, `PARKING`, `DRL`, `BRAKE`, `REVERSE`, `TURN`, `HAZARD`, `FOG_FRONT`, `FOG_REAR`, `OPENDOORS`
+  - **Dashboard / Cockpit:** `DASH`, `DASH_TURN` (indicator arrows), `HANDBRAKE`, `ABS`, `TRACTIONCONTROL`
+  - **CSP Extra Switches:** `EXTRA_A` through `EXTRA_F`
+- **Fast Workflow UI**:
+  - **1-Click `Load Car` / `Save Car`**: reads/writes `data/lights.ini` and `extension/ext_config.ini` while preserving unrelated CSP sections (e.g. `[SMART_MIRRORS]`)
+  - **`Auto-Detect All` & `Add Selected`**: scans light prefixes (`light_*`, `signal_indicator*`, `dash_light*`) and emissive/`GL` materials, or adds multiple selected meshes at once
+  - **Search & Group Tabs** (`All | Exterior | Dash | Extra`), green active-viewport badge + `Focus Details`, and **1-click Type & Color Presets** (`Warm`, `Xenon`, `Amber`, `Red`, `Green`, `White`)
+
+![KN5 Studio Lights Panel](docs/screenshot_lights_panel.png)
+
+### 8. 🪄 Extras for car modders
 - Auto-Rig Wheels: typo fix `WHELL_RR`, `RIM/TYRE/DISC/CALIPER` → `WHEEL_*` / `SUSP_*` (calipers never spin)
 - Driver rig: `DRIVER_POS`, `DRIVER_EYES`, `driver_base_pos.knh` import/export
 - Camera rig: `AC_CAM_DRIVEREYES/BONNET/BUMPER/CHASE` ⇄ `car.ini [GRAPHICS]`
 - Physics sync: wheelbase / track / tyre radius / `GRAPHICS_OFFSET` → `suspensions.ini`, `car.ini`, `tyres.ini`, `colliders.ini`, `aero.ini`
-- Lights: auto-detect `GL` meshes → `data/lights.ini` + CSP `ext_config.ini` turn signals
-- AO bake: Cycles AO → `EXT_body.dds` → sync to all `skins/*/`
+- AO bake: Cycles AO → `EXT_body.dds` → sync to `skins/*/` (opt-in `Sync Skins`)
 - CSP PBR: `ext_config.ini` CarPaint Metallic + Chrome blocks
 
 ---
@@ -126,7 +137,8 @@ KN5Export/
 ├── fbx_ini.py           # .fbx.ini persistence (ALPHABLEND/ALPHATEST)
 ├── ui.py                # N-Panel (KN5 Car / Track / Shader) + Material/Object panels
 ├── validation.py        # Live scene/INI/texture/LOD diagnostics
-└── constants.py         # Shaders, presets, name patterns
+├── constants.py         # Shaders, presets, name patterns
+└── tests/               # Unit tests (Blender Python unittest suite)
 ```
 
 Coordinate convention used everywhere: `Blender (X,Y,Z) ⇄ AC (X,Z,-Y)`.
@@ -138,7 +150,7 @@ Coordinate convention used everywhere: `Blender (X,Y,Z) ⇄ AC (X,Z,-Y)`.
 - No external binaries, no Pillow, no numpy — pure Blender Python + `struct`
 - Textures embedded as uncompressed 32-bit BGRA DDS for max compatibility
 - For tracks prefer `External References` mode (smaller KN5)
-- `lights.ini` export enforces exact `lights.ini` filename in `car/data/`
+- `lights.ini` export writes `car/data/lights.ini` and routes CSP-only / dashboard lights safely to `car/extension/ext_config.ini`
 - Animations: use `Create Door / Wiper Animation` → `Export FBX for ksEditor` → build `.ksanim` in ksEditor (KN5 itself stores no keyframes)
 
 ---
@@ -163,10 +175,13 @@ Console (`Window → Toggle System Console`) always shows full export summary + 
 1. Bu klasörü `KN5Export.zip` yap
 2. `Düzenle → Tercihler → Eklentiler → Diskten Kur`
 3. `Assetto Corsa KN5 Studio` eklentisini etkinleştir
-4. 3D Viewport'ta `N → KN5 Studio` sekmesi açılır
+4. 3D Viewport'ta `N → KN5 Car / KN5 Track / KN5 Shader` sekmeleri açılır
 
 **Hızlı Export:**
 `Validate Scene` → `Auto-Rig Wheels` → `Auto-Configure All Materials` → `Export KN5 (Embedded DDS, Version 5)`
+
+**Işıklar (AC + CSP):**
+`Lights, Paint & Body` panelinde `Auto-Detect All` / `Add Selected` ile 22 AC ve CSP ışık türünü (`HEADLIGHT`, `HIGHBEAM`, `PARKING`, `DASH`, `DASH_TURN`, `EXTRA_A`–`F` vb.) tanımlayıp `Save Car` ile `lights.ini` ve `ext_config.ini` dosyalarına kaydedebilirsin.
 
 **Önemli:** Eksik doku varsa export durur, `Audit / Repair Textures` ile bağla. Cam için `GLASS_CLEAR`, far arkası ampul için opaque `LIGHT_BULBS_OPAQUE` kullan. Kaliperler `SUSP_*` altında olmalı, dönmemeli.
 

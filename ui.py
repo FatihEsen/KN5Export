@@ -450,7 +450,14 @@ class KN5_PT_CarLights(bpy.types.Panel):
                     break
 
         bl = layout.box()
-        bl.label(text="💡 Lighting System (lights.ini)", icon='LIGHT_SUN')
+        bl.label(text="💡 Lighting System (lights.ini & CSP)", icon='LIGHT_SUN')
+
+        # 1-Click Car INI Bar + Manual File Pickers
+        row_ini = bl.row(align=True)
+        row_ini.operator("kn5.quick_load_lights", text="Load Car", icon='IMPORT')
+        row_ini.operator("kn5.quick_save_lights", text="Save Car", icon='EXPORT')
+        row_ini.operator("kn5.import_lights_ini", text="", icon='FILE_FOLDER')
+        row_ini.operator("kn5.export_lights_ini", text="", icon='DISK_DRIVE')
 
         if matched_idx >= 0:
             box_match = bl.box()
@@ -461,16 +468,22 @@ class KN5_PT_CarLights(bpy.types.Panel):
 
         col = bl.column(align=True)
         row_l = col.row(align=True)
-        row_l.operator("kn5.detect_light_meshes", text="Detect Lights (light_)", icon='AUTO')
-        row_l.operator("kn5.add_light_entry", text="Add Active Mesh", icon='ADD')
+        op_auto = row_l.operator("kn5.detect_light_meshes", text="Auto-Detect All", icon='AUTO')
+        op_auto.only_prefix = False
+        row_l.operator("kn5.add_light_entry", text="Add Selected", icon='ADD')
 
         if lights_props and len(lights_props.entries) > 0:
+            r_flt = bl.row(align=True)
+            r_flt.prop(lights_props, "search_query", text="", icon='VIEWZOOM')
+            r_grp = bl.row(align=True)
+            r_grp.prop(lights_props, "filter_group", expand=True)
+
             row = bl.row()
             row.template_list(
                 "KN5_UL_LightEntryList", "",
                 lights_props, "entries",
                 lights_props, "active_index",
-                rows=3
+                rows=4
             )
             side = row.column(align=True)
             side.operator("kn5.add_light_entry", text="", icon='ADD')
@@ -489,16 +502,47 @@ class KN5_PT_CarLights(bpy.types.Panel):
                 r.operator("kn5.select_light_mesh", text="Sel", icon='RESTRICT_SELECT_OFF')
                 detail.prop(entry, "mesh_name", text="Name")
                 detail.prop(entry, "light_type", text="Type")
+
+                # 1-Click Quick Type Presets
+                qp = detail.column(align=True)
+                r_qp1 = qp.row(align=True)
+                for lbl, ltype in (
+                    ("Head", "HEADLIGHT"),
+                    ("High", "HIGHBEAM"),
+                    ("Park", "PARKING"),
+                    ("Brake", "BRAKE"),
+                    ("Turn", "TURN"),
+                ):
+                    op_t = r_qp1.operator("kn5.apply_light_quick_preset", text=lbl, depress=(entry.light_type == ltype))
+                    op_t.light_type = ltype
+                r_qp2 = qp.row(align=True)
+                for lbl, ltype in (
+                    ("Rev", "REVERSE"),
+                    ("Dash", "DASH"),
+                    ("DashTurn", "DASH_TURN"),
+                    ("ExtraA", "EXTRA_A"),
+                ):
+                    op_t = r_qp2.operator("kn5.apply_light_quick_preset", text=lbl, depress=(entry.light_type == ltype))
+                    op_t.light_type = ltype
+
                 detail.prop(entry, "color", text="Color")
+                r_cp = detail.row(align=True)
+                for lbl, cname in (
+                    ("Warm", "WARM"),
+                    ("Xenon", "XENON"),
+                    ("Amber", "AMBER"),
+                    ("Red", "RED"),
+                    ("Green", "GREEN"),
+                    ("White", "WHITE"),
+                ):
+                    op_c = r_cp.operator("kn5.set_light_color_preset", text=lbl)
+                    op_c.color = cname
+
                 detail.prop(entry, "off_color", text="Off Color")
                 if entry.light_type in ('TURN', 'HEADLIGHT'):
                     r_flags = detail.row()
                     r_flags.prop(entry, "pitline", text="Pitline")
                     r_flags.prop(entry, "special", text="Special")
-
-        row_ini = bl.row(align=True)
-        row_ini.operator("kn5.import_lights_ini", text="Import lights.ini", icon='IMPORT')
-        row_ini.operator("kn5.export_lights_ini", text="Export lights.ini", icon='EXPORT')
 
         # 2. Paint & Skins
         ba = layout.box()
