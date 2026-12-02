@@ -67,7 +67,7 @@ One-click presets:
   - **CSP Extra Switches:** `EXTRA_A` through `EXTRA_F`
 - **Fast Workflow UI**:
   - **1-Click `Load Car` / `Save Car`**: reads/writes `data/lights.ini` and `extension/ext_config.ini` while preserving unrelated CSP sections (e.g. `[SMART_MIRRORS]`)
-  - **`Auto-Detect All` & `Add Selected`**: scans light prefixes (`light_*`, `signal_indicator*`, `dash_light*`) and emissive/`GL` materials, or adds multiple selected meshes at once
+  - **`Auto-Detect All` & `Add Selected`**: scans light prefixes (`light_*`, `signal_indicator*`, `dash_light*`), emitter tokens (`refl`, `reflector`, `lamp`, `bulb`), and emissive/`GL` materials while excluding outer glass lenses and non-light car roles, or adds selected meshes at once
   - **Search & Group Tabs** (`All | Exterior | Dash | Extra`), green active-viewport badge + `Focus Details`, and **1-click Type & Color Presets** (`Warm`, `Xenon`, `Amber`, `Red`, `Green`, `White`)
 
 ![KN5 Studio Lights Panel](docs/screenshot_lights_panel.png)
@@ -181,7 +181,7 @@ Console (`Window → Toggle System Console`) always shows full export summary + 
 `Validate Scene` → `Auto-Rig Wheels` → `Auto-Configure All Materials` → `Export KN5 (Embedded DDS, Version 5)`
 
 **Işıklar (AC + CSP):**
-`Lights, Paint & Body` panelinde `Auto-Detect All` / `Add Selected` ile 22 AC ve CSP ışık türünü (`HEADLIGHT`, `HIGHBEAM`, `PARKING`, `DASH`, `DASH_TURN`, `EXTRA_A`–`F` vb.) tanımlayıp `Save Car` ile `lights.ini` ve `ext_config.ini` dosyalarına kaydedebilirsin.
+`4. Lights, Paint & AO` panelinde `Auto-Detect All` (camları ve araç dışı/donanım rollerini hariç tutup `refl`/`reflector`/`lamp` ve `GL` emissive mesh'leri yakalar) veya `Add Selected` ile 22 AC ve CSP ışık türünü (`HEADLIGHT`, `HIGHBEAM`, `PARKING`, `DASH`, `DASH_TURN`, `EXTRA_A`–`F` vb.) tanımlayıp `Save Car` ile `lights.ini` ve `ext_config.ini` dosyalarına kaydedebilirsin.
 
 **Önemli:** Eksik doku varsa export durur, `Audit / Repair Textures` ile bağla. Cam için `GLASS_CLEAR`, far arkası ampul için opaque `LIGHT_BULBS_OPAQUE` kullan. Kaliperler `SUSP_*` altında olmalı, dönmemeli.
 

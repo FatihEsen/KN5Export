@@ -70,7 +70,7 @@ def _draw_checklist_row(box_check, context, label, is_ok, role_name):
 
 class KN5_PT_CarHeader(bpy.types.Panel):
     """Primary Project Hub: Active Car Status, 1-Click Master Pipeline & Steam Sync."""
-    bl_label = "🏎️ Assetto Corsa Car Studio"
+    bl_label = "KN5 Car Studio"
     bl_idname = "KN5_PT_CarHeader"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -92,7 +92,7 @@ class KN5_PT_CarHeader(bpy.types.Panel):
             is_steam = "steamapps" in car_dir.lower()
 
             r_name = card.row(align=True)
-            r_name.label(text=f"🚘 {car_name}", icon='TRIA_RIGHT')
+            r_name.label(text=car_name, icon='TRIA_RIGHT')
             if is_steam:
                 r_name.label(text="Steam Content", icon='CHECKMARK')
             else:
@@ -109,11 +109,11 @@ class KN5_PT_CarHeader(bpy.types.Panel):
 
         # 2. Master 1-Click Operations (Hero Actions)
         box_ops = layout.box()
-        box_ops.label(text="⚡ Master Pipeline Actions", icon='FILE_REFRESH')
+        box_ops.label(text="Master Pipeline", icon='FILE_REFRESH')
 
         col_hero = box_ops.column(align=True)
         col_hero.scale_y = 1.35
-        col_hero.operator("kn5.export_all_car_project", text="⚡ Master Export (KN5 + INIs + Steam)", icon='FILE_REFRESH')
+        col_hero.operator("kn5.export_all_car_project", text="Master Export (KN5 + INIs + Steam)", icon='FILE_REFRESH')
 
         r_sub = box_ops.row(align=True)
         r_sub.scale_y = 1.15
@@ -122,7 +122,7 @@ class KN5_PT_CarHeader(bpy.types.Panel):
 
         # 3. Classic Import / Export
         box_io = layout.box()
-        box_io.label(text="📦 File Import / Export", icon='EXPORT')
+        box_io.label(text="File Import / Export", icon='EXPORT')
         r_io = box_io.row(align=True)
         r_io.operator("export_scene.kn5", text="Export KN5", icon='EXPORT')
         r_io.operator("import_scene.kn5", text="Import KN5", icon='IMPORT')
@@ -131,12 +131,12 @@ class KN5_PT_CarHeader(bpy.types.Panel):
 
 
 # ---------------------------------------------------------------------------
-# CATEGORY: "KN5 Car" — 2. Live Diagnostics Hub (UIList + Quick Fix)
+# CATEGORY: "KN5 Car" — 1. Diagnostics & Texture Audit
 # ---------------------------------------------------------------------------
 
 class KN5_PT_CarDiagnostics(bpy.types.Panel):
     """Live Scene & INI Diagnostics Hub with Interactive UIList and Quick Fixes."""
-    bl_label = "🔍 Live Diagnostics Hub"
+    bl_label = "1. Diagnostics & Texture Audit"
     bl_idname = "KN5_PT_CarDiagnostics"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -223,7 +223,7 @@ class KN5_PT_CarDiagnostics(bpy.types.Panel):
 
         # Secondary Texture Diagnostics
         box_tex = layout.box()
-        box_tex.label(text="Texture Link Diagnostics", icon='IMAGE')
+        box_tex.label(text="Texture Link Audit", icon='IMAGE')
         r_t = box_tex.row(align=True)
         op_a = r_t.operator("kn5.audit_repair_textures", text="Audit Textures", icon='IMAGE')
         op_a.repair = False
@@ -232,12 +232,12 @@ class KN5_PT_CarDiagnostics(bpy.types.Panel):
 
 
 # ---------------------------------------------------------------------------
-# CATEGORY: "KN5 Car" — 3. Live INI Inspector (Multi-file & 2-Way Sync)
+# CATEGORY: "KN5 Car" — 2. INI Inspector & Sync
 # ---------------------------------------------------------------------------
 
 class KN5_PT_CarIniInspector(bpy.types.Panel):
     """Live INI Inspector: Cross-check scene meshes against data/*.ini & ext_config.ini."""
-    bl_label = "📋 Live INI Inspector"
+    bl_label = "2. INI Inspector & Sync"
     bl_idname = "KN5_PT_CarIniInspector"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -278,12 +278,12 @@ class KN5_PT_CarIniInspector(bpy.types.Panel):
 
 
 # ---------------------------------------------------------------------------
-# CATEGORY: "KN5 Car" — 4. Car Hierarchy & Rigging
+# CATEGORY: "KN5 Car" — 3. Hierarchy & Wheel Rig
 # ---------------------------------------------------------------------------
 
 class KN5_PT_CarHierarchy(bpy.types.Panel):
     """Car structure, standard hierarchy, wheel/rim rigging, and dummies."""
-    bl_label = "🏎️ 1 — Hierarchy & Rigging"
+    bl_label = "3. Hierarchy & Wheel Rig"
     bl_idname = "KN5_PT_CarHierarchy"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -298,7 +298,7 @@ class KN5_PT_CarHierarchy(bpy.types.Panel):
 
         # 1A. Hierarchy & Naming helpers
         box = layout.box()
-        box.label(text="⚡ Hierarchy & Dummies", icon='OUTLINER_OB_ARMATURE')
+        box.label(text="Hierarchy & Naming", icon='OUTLINER_OB_ARMATURE')
         col = box.column(align=True)
         col.operator("kn5.setup_car_hierarchy", text="Create Standard Hierarchy", icon='ADD')
         r1 = col.row(align=True)
@@ -308,7 +308,7 @@ class KN5_PT_CarHierarchy(bpy.types.Panel):
 
         # 1B. Wheels & driver rig
         bw = layout.box()
-        bw.label(text="🛞 Rigging: Wheels & Components", icon='MOD_ARMATURE')
+        bw.label(text="Wheels & Driver Rig", icon='MOD_ARMATURE')
         col = bw.column(align=True)
         col.operator("kn5.auto_rig_wheels", text="Auto-Rig Wheels & Rims", icon='AUTO')
         r_blur = col.row(align=True)
@@ -320,7 +320,7 @@ class KN5_PT_CarHierarchy(bpy.types.Panel):
 
         # 1C. Live structure checklist
         bc = layout.box()
-        bc.label(text="📋 Structure Checklist", icon='CHECKBOX_HLT')
+        bc.label(text="Structure Checklist", icon='CHECKBOX_HLT')
         _draw_checklist_row(bc, context, "COCKPIT_HR",
                             any("COCKPIT_HR" in o.name for o in scene_objs), "COCKPIT_HR")
         _draw_checklist_row(bc, context, "STEER_HR",
@@ -377,7 +377,7 @@ class KN5_PT_CarHierarchy(bpy.types.Panel):
 
 class KN5_PT_CarRolePalette(bpy.types.Panel):
     """Collapsible 1-click role assignment palette for the active object."""
-    bl_label = "Quick Role Assign Palette"
+    bl_label = "Quick Role Palette"
     bl_idname = "KN5_PT_CarRolePalette"
     bl_parent_id = "KN5_PT_CarHierarchy"
     bl_space_type = 'VIEW_3D'
@@ -420,12 +420,12 @@ class KN5_PT_CarRolePalette(bpy.types.Panel):
 
 
 # ---------------------------------------------------------------------------
-# CATEGORY: "KN5 Car" — 5. Lights, Paint & Body
+# CATEGORY: "KN5 Car" — 4. Lights, Paint & AO
 # ---------------------------------------------------------------------------
 
 class KN5_PT_CarLights(bpy.types.Panel):
-    """Car lighting system (lights.ini) with active viewport mesh highlighting, skins, and AO."""
-    bl_label = "💡 2 — Lights, Paint & Body"
+    """Car lighting system (lights.ini & CSP) with active viewport mesh highlighting, skins, and AO."""
+    bl_label = "4. Lights, Paint & AO"
     bl_idname = "KN5_PT_CarLights"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -450,7 +450,7 @@ class KN5_PT_CarLights(bpy.types.Panel):
                     break
 
         bl = layout.box()
-        bl.label(text="💡 Lighting System (lights.ini & CSP)", icon='LIGHT_SUN')
+        bl.label(text="Lighting System (lights.ini & CSP)", icon='LIGHT_SUN')
 
         # 1-Click Car INI Bar + Manual File Pickers
         row_ini = bl.row(align=True)
@@ -544,9 +544,9 @@ class KN5_PT_CarLights(bpy.types.Panel):
                     r_flags.prop(entry, "pitline", text="Pitline")
                     r_flags.prop(entry, "special", text="Special")
 
-        # 2. Paint & Skins
+        # 2. Paint, Skins & AO
         ba = layout.box()
-        ba.label(text="🖌️ Paint & Skins", icon='SHADING_RENDERED')
+        ba.label(text="Paint, Skins & AO", icon='SHADING_RENDERED')
         col = ba.column(align=True)
         col.operator("kn5.sync_car_skins", text="Sync Textures to Skins", icon='FILE_REFRESH')
         row_p = col.row(align=True)
@@ -555,12 +555,12 @@ class KN5_PT_CarLights(bpy.types.Panel):
 
 
 # ---------------------------------------------------------------------------
-# CATEGORY: "KN5 Car" — 6. Cameras, Physics & CSP
+# CATEGORY: "KN5 Car" — 5. Cameras, Physics & CSP
 # ---------------------------------------------------------------------------
 
 class KN5_PT_CarCamerasPhysics(bpy.types.Panel):
     """Car cameras rig, viewpoints, physics sync, colliders, and CSP extras."""
-    bl_label = "🎥 3 — Cameras, Physics & CSP"
+    bl_label = "5. Cameras, Physics & CSP"
     bl_idname = "KN5_PT_CarCamerasPhysics"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -573,7 +573,7 @@ class KN5_PT_CarCamerasPhysics(bpy.types.Panel):
 
         # 1. Cameras Rig & Viewport Switcher
         bc = layout.box()
-        bc.label(text="🎥 Vehicle Cameras & Viewpoints", icon='CAMERA_DATA')
+        bc.label(text="Vehicle Cameras & Viewpoints", icon='CAMERA_DATA')
         col = bc.column(align=True)
         row_cam_ops = col.row(align=True)
         row_cam_ops.operator("kn5.setup_car_cameras", text="Setup Camera Rig", icon='CAMERA_DATA')
@@ -610,7 +610,7 @@ class KN5_PT_CarCamerasPhysics(bpy.types.Panel):
 
         # 2. Physics & Data Sync
         bp = layout.box()
-        bp.label(text="⚙️ Physics & Car Data", icon='MOD_PHYSICS')
+        bp.label(text="Physics & Data INI Sync", icon='MOD_PHYSICS')
         col = bp.column(align=True)
         col.operator("kn5.sync_model_to_physics_ini", text="Sync Model → Physics INIs", icon='FILE_REFRESH')
         r_sync1 = col.row(align=True)
@@ -626,7 +626,7 @@ class KN5_PT_CarCamerasPhysics(bpy.types.Panel):
 
         # 3. Aerodynamics & Wings (aero.ini)
         bw = layout.box()
-        bw.label(text="🪽 Aerodynamic Wings (aero.ini)", icon='MOD_FLUID')
+        bw.label(text="Aerodynamic Wings (aero.ini)", icon='MOD_FLUID')
         col_w = bw.column(align=True)
         r_w = col_w.row(align=True)
         r_w.operator("kn5.setup_aero_wings", text="Setup / Import Wings", icon='ADD')
@@ -637,14 +637,14 @@ class KN5_PT_CarCamerasPhysics(bpy.types.Panel):
 
         # 4. Collider (100% Quad Hull)
         bc_box = layout.box()
-        bc_box.label(text="🛡️ Car Collider (100% Quad Hull)", icon='PHYSICS')
+        bc_box.label(text="Collider Mesh (Quad Hull)", icon='PHYSICS')
         row_col = bc_box.row(align=True)
         row_col.operator("kn5.create_auto_collider", text="Generate Quad Collider", icon='MOD_PHYSICS')
         row_col.operator("kn5.export_collider", text="Export collider.kn5", icon='EXPORT')
 
-        # 4. CSP Extras & Auxiliary Exporters
+        # 5. CSP Extras & Auxiliary Exporters
         bx = layout.box()
-        bx.label(text="📦 CSP Extensions & Components", icon='EXPORT')
+        bx.label(text="CSP Extensions & LODs", icon='EXPORT')
         col_x = bx.column(align=True)
         r_csp = col_x.row(align=True)
         r_csp.operator("kn5.sync_exhaust_flames_csp", text="Exhaust Flames (CSP)", icon='LIGHT_SUN')
@@ -654,9 +654,9 @@ class KN5_PT_CarCamerasPhysics(bpy.types.Panel):
         r_lod.operator("kn5.export_lod", text="LOD Models (B/C/D)", icon='ARROW_LEFTRIGHT')
         col_x.operator("kn5.generate_csp_config", text="Generate CSP Config (ext_config.ini)", icon='SCRIPT')
 
-        # 5. Animation
+        # 6. Animation
         ba = layout.box()
-        ba.label(text="🎬 Animation (ksEditor FBX)", icon='ANIM')
+        ba.label(text="Animation (ksEditor FBX)", icon='ANIM')
         row_a = ba.row(align=True)
         row_a.operator("kn5.create_part_animation", text="Animation Pivot", icon='EMPTY_AXIS')
         row_a.operator("kn5.export_animation_fbx", text="Export FBX", icon='EXPORT')
@@ -668,7 +668,7 @@ class KN5_PT_CarCamerasPhysics(bpy.types.Panel):
 
 class KN5_PT_TrackStudio(bpy.types.Panel):
     """Dedicated Assetto Corsa Track Tools: Spawns, Physics Surfaces, AI & Splines."""
-    bl_label = "🏁 Assetto Corsa Track Studio"
+    bl_label = "KN5 Track Studio"
     bl_idname = "KN5_PT_TrackStudio"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -678,21 +678,21 @@ class KN5_PT_TrackStudio(bpy.types.Panel):
         layout = self.layout
 
         bs = layout.box()
-        bs.label(text="🏁 Spawns & Timing Dummies", icon='EMPTY_AXIS')
+        bs.label(text="Spawns & Timing Dummies", icon='EMPTY_AXIS')
         col = bs.column(align=True)
         for prefix, label, _desc in TRACK_DUMMIES[:7]:
             op = col.operator("kn5.create_track_dummy", text=f"+ {label}")
             op.dummy_type = prefix
 
         bf = layout.box()
-        bf.label(text="🛣️ Physical Surface Tagging", icon='MOD_PHYSICS')
+        bf.label(text="Physical Surface Tagging", icon='MOD_PHYSICS')
         grid = bf.grid_flow(columns=3, align=True)
         for prefix, _label, _desc in TRACK_SURFACES:
             op = grid.operator("kn5.tag_surface", text=prefix)
             op.surface_prefix = prefix + "_"
 
         bt = layout.box()
-        bt.label(text="📈 AI Lines, Splines & Data", icon='CURVE_DATA')
+        bt.label(text="AI Lines, Splines & INI Data", icon='CURVE_DATA')
         row = bt.row(align=True)
         row.operator("import_scene.ac_ai", text="Import .AI", icon='IMPORT')
         row.operator("export_scene.ac_ai", text="Export .AI", icon='EXPORT')
@@ -744,7 +744,7 @@ def _draw_shader_studio_content(self, context):
 
     # 2. Batch Operations (Always Available)
     box_batch = layout.box()
-    box_batch.label(text="⚡ Batch Operations", icon='AUTO')
+    box_batch.label(text="Batch Material Tools", icon='AUTO')
     r_b1 = box_batch.row(align=True)
     r_b1.operator("kn5.auto_detect_all_materials", text="Auto-Detect All", icon='SHADING_RENDERED')
     r_b1.operator("kn5.setup_glossy_paint_chrome", text="Apply Paint & Chrome", icon='COLOR')
@@ -777,9 +777,9 @@ def _draw_shader_studio_content(self, context):
 
     # 4. Bidirectional Blender Node Synchronization
     box_nodes = layout.box()
-    box_nodes.label(text="Blender Viewport Nodes", icon='NODETREE')
+    box_nodes.label(text="Blender Node Sync", icon='NODETREE')
     col_n = box_nodes.column(align=True)
-    col_n.operator("kn5.sync_to_nodes", text="🔄 Sync to Principled BSDF", icon='NODETREE')
+    col_n.operator("kn5.sync_to_nodes", text="Sync to Principled BSDF", icon='NODETREE')
 
     # 5. Shader Name & Render Modes
     box = layout.box()
@@ -844,7 +844,7 @@ def _draw_shader_studio_content(self, context):
 
 class KN5_PT_ShaderStudio_3D(bpy.types.Panel):
     """Assetto Corsa Shader Studio in 3D Viewport."""
-    bl_label = "🎨 Assetto Corsa Shader Studio"
+    bl_label = "KN5 Shader Studio"
     bl_idname = "KN5_PT_ShaderStudio_3D"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -856,7 +856,7 @@ class KN5_PT_ShaderStudio_3D(bpy.types.Panel):
 
 class KN5_PT_ShaderStudio_Nodes(bpy.types.Panel):
     """Assetto Corsa Shader Studio in Shader / Node Editor Sidebar."""
-    bl_label = "🎨 Assetto Corsa Shader Studio"
+    bl_label = "KN5 Shader Studio"
     bl_idname = "KN5_PT_ShaderStudio_Nodes"
     bl_space_type = 'NODE_EDITOR'
     bl_region_type = 'UI'

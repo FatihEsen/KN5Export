@@ -178,6 +178,77 @@ class TestLightsSystem(unittest.TestCase):
             res_c = bpy.ops.kn5.set_light_color_preset(color=cname)
             self.assertIn("FINISHED", res_c, f"Color preset {cname} failed")
 
+    def test_detect_lights_excludes_glass_and_naming_roles(self):
+        created_objs = []
+        created_mats = []
+        try:
+            mat_glass = bpy.data.materials.new("Glass")
+            mat_glass.assettoCorsa.shader_name = "ksPerPixel"
+            created_mats.append(mat_glass)
+
+            mat_chrome = bpy.data.materials.new("Chrome")
+            mat_chrome.assettoCorsa.shader_name = "ksPerPixelReflection"
+            created_mats.append(mat_chrome)
+
+            excluded_specs = [
+                ("BODY_CHASSIS", None),
+                ("ARROW_RPM.001", None),
+                ("ARROW_FUEL.001", None),
+                ("PEDAL_BRAKE", None),
+                ("HANDBRAKE", None),
+                ("Glass_TAILLIGHTS", mat_glass),
+                ("Headlamp_Glass", mat_glass),
+                ("LIGHT_HEADLIGHTS", mat_glass),
+                ("DASHBOARD_GAUGE_GLASS", mat_glass),
+                ("DISC_LF", None),
+                ("CALIPER_LF", None),
+            ]
+            included_specs = [
+                ("Light_Head_Refl", mat_chrome, "HEADLIGHT"),
+                ("Head_Reflector", mat_chrome, "HEADLIGHT"),
+                ("Brake_Lamp", mat_chrome, "BRAKE"),
+                ("Light_signal_left_lamp", mat_chrome, "TURN"),
+                ("INT_DOME_LIGHT", None, "OPENDOORS"),
+                ("DASH_LIGHTS.001", None, "DASH"),
+                ("SIGNAL_Indicator_Left", None, "DASH_TURN"),
+                ("LIGHT_FOG_RF", None, "FOG_FRONT"),
+                ("Light_Antifog_Rear_Ref", mat_chrome, "FOG_REAR"),
+            ]
+
+            for mname, mat in excluded_specs:
+                o = _make_mesh_obj(mname)
+                if mat:
+                    o.data.materials.append(mat)
+                created_objs.append(o)
+
+            for mname, mat, _ in included_specs:
+                o = _make_mesh_obj(mname)
+                if mat:
+                    o.data.materials.append(mat)
+                created_objs.append(o)
+
+            res = bpy.ops.kn5.detect_light_meshes(only_prefix=False)
+            self.assertIn("FINISHED", res)
+
+            detected = {e.mesh_name: e.light_type for e in bpy.context.scene.kn5_lights.entries}
+            for mname, _ in excluded_specs:
+                self.assertNotIn(mname, detected, f"Should exclude non-light/glass '{mname}'")
+
+            for mname, _, expected_type in included_specs:
+                self.assertIn(mname, detected, f"Should include emitter '{mname}'")
+                self.assertEqual(
+                    detected[mname], expected_type,
+                    f"Wrong light_type for '{mname}': got {detected[mname]}, expected {expected_type}"
+                )
+        finally:
+            bpy.context.scene.kn5_lights.entries.clear()
+            for o in created_objs:
+                if o.name in bpy.data.objects:
+                    bpy.data.objects.remove(o, do_unlink=True)
+            for m in created_mats:
+                if m.name in bpy.data.materials:
+                    bpy.data.materials.remove(m)
+
 
 if __name__ == "__main__":
     unittest.main()

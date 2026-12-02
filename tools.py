@@ -4692,7 +4692,7 @@ _REVERSE_KEYWORDS = {
     "reverse", "geri", "retro", "marcia_indietro", "rueckfahr", "back_light", "reverse_light", "rev_light"
 }
 _TURN_KEYWORDS = {
-    "turn", "signal", "blink", "intermitente", "wing_light", "indicator", "sinyal", "flasher", "arrow"
+    "turn", "signal", "blink", "intermitente", "wing_light", "indicator", "sinyal", "flasher"
 }
 _HAZARD_KEYWORDS = {"hazard", "dortlu", "dörtlü"}
 _DASH_TURN_KEYWORDS = {"signal_indicator", "turn_in", "dash_turn", "left_turn_in", "right_turn_in"}
@@ -4704,15 +4704,38 @@ _OPENDOORS_KEYWORDS = {"opendoors", "open_door", "dome_light", "dome", "tavan", 
 _PARKING_KEYWORDS = {"park", "parking", "position", "pos_light", "license_plate", "plaka", "tail_park"}
 _HIGHBEAM_KEYWORDS = {"highbeam", "high_beam", "uzun_far", "uzun"}
 _BRAKE_KEYWORDS = {
-    "brake", "fren", "stop", "tail", "ferno", "glow_rear", "taillight", "rear_light", "arka_far", "stop_light"
+    "brake", "fren", "stop", "tail", "ferno", "glow_rear", "taillight", "taillights",
+    "rear_light", "arka_far", "stop_light", "stoplight"
 }
 _HEADLIGHT_KEYWORDS = {
-    "headlamp", "headlight", "faro", "lamp", "beam", "kisa", "lowbeam", "far", "on_far", "ön_far"
+    "headlamp", "headlight", "headlights", "head_refl", "faro", "lamp", "lamps",
+    "refl", "reflector", "beam", "kisa", "lowbeam", "far", "on_far", "ön_far"
 }
 _EXTRA_KEYWORDS = {
     "extra", "ambient", "ambiyans", "strobe", "cakar", "çakar"
 }
 _DISC_KEYWORDS = {"disc", "disk", "rotor", "caliper", "kaliper", "pinza", "pad", "disco"}
+_GLASS_TOKENS = {
+    "glass", "glas", "windscreen", "windshield", "window", "vetro", "vitre",
+    "fenster", "cam", "far_cam", "stop_cam", "lens", "cover", "kapak"
+}
+_EMITTER_CORE_TOKENS = {"refl", "reflector", "lamp", "lamps", "bulb", "bulbs", "ampul", "led", "leds"}
+_INDICATOR_TOKENS = _EMITTER_CORE_TOKENS | {"light", "lights", "ind", "indicator", "warn", "warning", "dash"}
+_NON_LIGHT_ALWAYS_PREFIXES = (
+    "wheel_", "rim_", "tyre_", "tire_", "disc_", "disk_", "susp_", "caliper_",
+    "arrow_", "needle_", "pedal_", "footrest", "collider", "ac_cam_",
+)
+_NON_LIGHT_HARDWARE_PREFIXES = (
+    "body_", "door_", "front_bumper", "rear_bumper", "motorhood", "trunk", "fender",
+    "grill_", "seal_", "trim_", "wiper_", "exhaust_", "steer_", "steering_",
+    "shift_", "paddle_", "handbrake", "dashboard_", "int_", "mirror_",
+    "seat", "belt", "rollcage", "engine", "driver",
+)
+_NON_LIGHT_HARDWARE_TOKENS = {
+    "arrow", "needle", "pedal", "footrest", "collider", "wiper", "exhaust",
+    "seat", "seats", "belts", "rollcage", "engine", "grill", "grille",
+    "seal", "trim", "bumper", "motorhood", "trunk", "fender", "chassis", "shifter"
+}
 
 # Unified specification for every supported AC + CSP light type.
 # Enum numbers 0..8 are preserved for backward compatibility with existing .blend files.
@@ -4903,13 +4926,48 @@ def _format_rgba4(color_str: str, default_intensity: int = 15, fallback: str = "
     return f"{fb[0]}, {fb[1]}, {fb[2]}, {default_intensity}"
 
 
+def _normalize_for_tokens(text: str):
+    """Return (wrapped_snake_str, token_set) with camelCase split and word boundaries."""
+    if not text:
+        return "__", set()
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", text)
+    snake = re.sub(r"[^a-z0-9]+", "_", spaced.lower()).strip("_")
+    tokens = set(snake.split("_")) if snake else set()
+    return f"_{snake}_", tokens
+
+
+def _has_light_kw(wrapped: str, tokens: set, keywords) -> bool:
+    """Word-boundary check so 'sis' never matches 'chassis' and 'fog_r' never matches 'fog_rf'."""
+    for kw in keywords:
+        if "_" in kw:
+            if f"_{kw}_" in wrapped:
+                return True
+        elif kw in tokens:
+            return True
+    return False
+
+
+def _is_glass_material(mat) -> bool:
+    """Return True if a Blender material represents non-emissive glass/window."""
+    if not mat:
+        return False
+    ac = getattr(mat, "assettoCorsa", None)
+    shader = getattr(ac, "shader_name", "").lower() if ac else ""
+    if shader in _LIGHT_SHADERS or "emissive" in shader or shader == "gl":
+        return False
+    if shader == "kswindscreen":
+        return True
+    m_wrapped, m_tokens = _normalize_for_tokens(mat.name)
+    return _has_light_kw(m_wrapped, m_tokens, _GLASS_TOKENS)
+
+
 def _is_disc_or_wheel_part(mesh_name: str, mat_name: str = "", obj=None) -> bool:
     """Returns True if the object, mesh, or material represents a brake disc/rotor/caliper/wheel part."""
     name_up = mesh_name.upper()
     if name_up.startswith(("DISC_", "WHEEL_", "RIM_", "TYRE_", "TIRE_", "SUSP_")):
         return True
-    combined = (mesh_name + " " + mat_name).lower()
-    if any(kw in combined for kw in _DISC_KEYWORDS):
+    wrapped, tokens = _normalize_for_tokens(mesh_name + " " + mat_name)
+    if _has_light_kw(wrapped, tokens, _DISC_KEYWORDS):
         return True
     if obj:
         if obj.parent and any(wp in obj.parent.name.upper() for wp in ["WHEEL_", "SUSP_"]):
@@ -4922,48 +4980,90 @@ def _is_disc_or_wheel_part(mesh_name: str, mat_name: str = "", obj=None) -> bool
     return False
 
 
+def _is_non_light_mesh(mesh_name: str, mat_name: str = "", obj=None) -> bool:
+    """Exclude AC naming-system structural parts, controls, needles, and outer light glass lenses."""
+    if _is_disc_or_wheel_part(mesh_name, mat_name, obj):
+        return True
+
+    m_wrapped, m_tokens = _normalize_for_tokens(mesh_name)
+    name_lower = mesh_name.lower()
+
+    if name_lower.startswith(_NON_LIGHT_ALWAYS_PREFIXES) or (m_tokens & {"arrow", "needle", "pedal", "footrest"}):
+        return True
+
+    # Light glass / lens covers (e.g. Glass_TAILLIGHTS, Headlamp_Glass, LIGHT_HEADLIGHTS with Glass mat)
+    # Explicit glass/lens token in mesh name excludes it (even 'Headlamp_Glass'), unless explicitly refl/bulb.
+    has_refl_or_bulb = bool(m_tokens & {"refl", "reflector", "bulb", "bulbs", "ampul"})
+    if not has_refl_or_bulb:
+        if name_lower.startswith(("glass_", "ext_glass")) or _has_light_kw(m_wrapped, m_tokens, _GLASS_TOKENS):
+            return True
+        if not bool(m_tokens & _EMITTER_CORE_TOKENS) and obj:
+            mats = [s.material for s in getattr(obj, "material_slots", []) if s.material]
+            if mats and all(_is_glass_material(m) for m in mats):
+                return True
+
+    # Structural bodywork / interior hardware roles from KN5 naming system
+    has_indicator = bool(m_tokens & _INDICATOR_TOKENS)
+    if name_lower.startswith(_NON_LIGHT_HARDWARE_PREFIXES) or (m_tokens & _NON_LIGHT_HARDWARE_TOKENS):
+        # Allow genuine indicator/light exceptions like INT_DOME_LIGHT or Indicator_Handbrake
+        if name_lower.startswith("handbrake") and not bool(m_tokens & (_EMITTER_CORE_TOKENS | {"light", "ind", "indicator", "warn", "warning", "dash"})):
+            return True
+        if not has_indicator:
+            return True
+
+    return False
+
+
 def _guess_light_type(mesh_name: str, mat_name: str) -> str:
     """Heuristic to classify a light mesh into Assetto Corsa & CSP light categories."""
     if _is_disc_or_wheel_part(mesh_name, mat_name):
         return "HEADLIGHT"
-    combined = (mesh_name + " " + mat_name).lower()
+    wrapped, tokens = _normalize_for_tokens(mesh_name + " " + mat_name)
 
-    if any(kw in combined for kw in _DASH_TURN_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _DASH_TURN_KEYWORDS):
         return "DASH_TURN"
-    if any(kw in combined for kw in _DASH_KEYWORDS) or ("dash" in combined and ("backlight" in combined or "cluster" in combined)):
+    if _has_light_kw(wrapped, tokens, _DASH_KEYWORDS) or ("dash" in tokens and bool(tokens & {"backlight", "cluster", "gauge"})):
         return "DASH"
-    if any(kw in combined for kw in _HANDBRAKE_KEYWORDS) or "handbrake" in combined:
+    if _has_light_kw(wrapped, tokens, _HANDBRAKE_KEYWORDS) or ("handbrake" in tokens and bool(tokens & {"ind", "indicator", "light", "lamp", "warn", "warning", "dash"})):
         return "HANDBRAKE"
-    if any(kw in combined for kw in _ABS_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _ABS_KEYWORDS):
         return "ABS"
-    if any(kw in combined for kw in _TC_KEYWORDS) or "traction" in combined or "tcs" in combined:
+    if _has_light_kw(wrapped, tokens, _TC_KEYWORDS) or ("traction" in tokens or "tcs" in tokens):
         return "TRACTIONCONTROL"
-    if any(kw in combined for kw in _HAZARD_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _HAZARD_KEYWORDS):
         return "HAZARD"
-    if any(kw in combined for kw in _OPENDOORS_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _OPENDOORS_KEYWORDS):
         return "OPENDOORS"
-    if any(kw in combined for kw in _REVERSE_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _REVERSE_KEYWORDS):
         return "REVERSE"
-    if any(kw in combined for kw in _TURN_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _TURN_KEYWORDS):
         return "TURN"
-    if any(kw in combined for kw in _FOG_REAR_KEYWORDS) or ("fog" in combined and any(r in combined for r in ["rear", "back", "arka"])):
+
+    has_rear_side = bool(tokens & {"rear", "back", "arka", "lr", "rr"})
+    has_front_side = bool(tokens & {"front", "on", "ön", "lf", "rf"})
+    if _has_light_kw(wrapped, tokens, _FOG_REAR_KEYWORDS) or (
+        ("fog" in tokens or "antifog" in tokens or "sis" in tokens) and has_rear_side
+    ):
         return "FOG_REAR"
-    if any(kw in combined for kw in _FOG_FRONT_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _FOG_FRONT_KEYWORDS) or (
+        ("fog" in tokens or "antifog" in tokens or "sis" in tokens) and has_front_side
+    ):
         return "FOG_FRONT"
-    if any(kw in combined for kw in _DRL_KEYWORDS):
+
+    if _has_light_kw(wrapped, tokens, _DRL_KEYWORDS):
         return "DRL"
-    if any(kw in combined for kw in _PARKING_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _PARKING_KEYWORDS):
         return "PARKING"
-    if any(kw in combined for kw in _HIGHBEAM_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _HIGHBEAM_KEYWORDS):
         return "HIGHBEAM"
     for suffix in ("c", "d", "e", "f"):
-        if f"extra_{suffix}" in combined or f"extra {suffix}" in combined:
+        if f"_extra_{suffix}_" in wrapped:
             return f"EXTRA_{suffix.upper()}"
-    if any(kw in combined for kw in _EXTRA_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _EXTRA_KEYWORDS):
         return "EXTRA_A"
-    if any(kw in combined for kw in _BRAKE_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _BRAKE_KEYWORDS):
         return "BRAKE"
-    if any(kw in combined for kw in _HEADLIGHT_KEYWORDS):
+    if _has_light_kw(wrapped, tokens, _HEADLIGHT_KEYWORDS):
         return "HEADLIGHT"
     return "HEADLIGHT"
 
@@ -5100,7 +5200,10 @@ class KN5_OT_DetectLightMeshes(bpy.types.Operator):
     """Auto-detect light meshes in the scene and populate the light list."""
     bl_idname = "kn5.detect_light_meshes"
     bl_label = "Auto-Detect Light Meshes"
-    bl_description = "Scans light_* meshes, dashboard indicators, and GL/emissive materials to build the light list"
+    bl_description = (
+        "Scans light_*, refl/reflector, lamp, dashboard indicators, and GL/emissive meshes "
+        "(excludes outer glass lenses and non-light car roles)"
+    )
     bl_options = {'REGISTER', 'UNDO'}
 
     only_prefix: BoolProperty(
@@ -5119,7 +5222,7 @@ class KN5_OT_DetectLightMeshes(bpy.types.Operator):
             _DASH_TURN_KEYWORDS | _DASH_KEYWORDS | _HANDBRAKE_KEYWORDS |
             _ABS_KEYWORDS | _TC_KEYWORDS | _OPENDOORS_KEYWORDS |
             _DRL_KEYWORDS | _FOG_FRONT_KEYWORDS | _FOG_REAR_KEYWORDS |
-            _REVERSE_KEYWORDS | _EXTRA_KEYWORDS
+            _REVERSE_KEYWORDS | _EXTRA_KEYWORDS | _EMITTER_CORE_TOKENS
         )
 
         found = 0
@@ -5127,12 +5230,8 @@ class KN5_OT_DetectLightMeshes(bpy.types.Operator):
         for obj in sorted_objs:
             if obj.type != 'MESH':
                 continue
-            if _is_disc_or_wheel_part(obj.name, "", obj):
-                continue
 
             name_lower = obj.name.lower()
-            is_light_prefixed = name_lower.startswith(("light_", "signal_indicator", "dash_light"))
-
             if self.only_prefix and not name_lower.startswith("light_"):
                 continue
 
@@ -5146,25 +5245,25 @@ class KN5_OT_DetectLightMeshes(bpy.types.Operator):
                 mat = slot.material
                 if not mat:
                     continue
-                mat_name = mat.name
-                if _is_disc_or_wheel_part(obj.name, mat.name, obj):
-                    continue
+                if not mat_name:
+                    mat_name = mat.name
                 ac = getattr(mat, "assettoCorsa", None)
                 if not ac:
                     continue
-                shader = getattr(ac, "shader_name", "")
-                if shader.lower() == "ksbrakedisc":
+                shader = getattr(ac, "shader_name", "").lower()
+                if shader == "ksbrakedisc":
                     continue
-                if (shader.lower() in _LIGHT_SHADERS
-                        or "emissive" in shader.lower()
-                        or shader.lower() == "gl"):
+                if shader in _LIGHT_SHADERS or "emissive" in shader or shader == "gl":
                     shader_match = True
+                    mat_name = mat.name
                     break
 
-            name_match = any(
-                keyword in (obj.name + " " + mat_name).lower()
-                for keyword in all_keywords
-            )
+            if _is_non_light_mesh(obj.name, mat_name, obj):
+                continue
+
+            is_light_prefixed = name_lower.startswith(("light_", "signal_indicator", "dash_light"))
+            wrapped, tokens = _normalize_for_tokens(obj.name + " " + mat_name)
+            name_match = _has_light_kw(wrapped, tokens, all_keywords)
 
             if is_light_prefixed or shader_match or name_match:
                 entry = lights_props.entries.add()
